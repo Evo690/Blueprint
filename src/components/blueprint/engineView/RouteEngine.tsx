@@ -33,23 +33,36 @@ import {
     IconTerminal2,
 } from '@tabler/icons-react';
 import { normalizeSeed } from '../../../modules/routeEngine/rng';
+import { GOAL_LABELS, formatScore } from '../../../modules/routeEngine/evaluate';
 import { useCardStore } from '../../../modules/state/store.ts';
 import classes from './RouteEngine.module.css';
 import type {
     EngineConfig,
     EngineProgress,
     EngineResult,
+    Goal,
     MoveAnalysis,
+    PromisingPath,
     RouteStep,
 } from '../../../modules/routeEngine/types';
 
 type Effort = 'fast' | 'balanced' | 'deep';
 
-const EFFORT: Record<Effort, { label: string; breadth: number; rollouts: number; budget: number; blurb: string }> = {
-    fast: { label: 'Fast', breadth: 4, rollouts: 3, budget: 1200, blurb: '4 lanes · 3 playouts' },
-    balanced: { label: 'Balanced', breadth: 6, rollouts: 5, budget: 2600, blurb: '6 lanes · 5 playouts' },
-    deep: { label: 'Deep', breadth: 9, rollouts: 8, budget: 6500, blurb: '9 lanes · 8 playouts' },
+const EFFORT: Record<
+    Effort,
+    { label: string; breadth: number; rollouts: number; budget: number; selectiveRoots: number; blurb: string }
+> = {
+    fast: { label: 'Fast', breadth: 4, rollouts: 3, budget: 1400, selectiveRoots: 2, blurb: '4 lanes · 3 playouts · 2 deep checks' },
+    balanced: { label: 'Balanced', breadth: 6, rollouts: 5, budget: 3000, selectiveRoots: 3, blurb: '6 lanes · 5 playouts · 3 deep checks' },
+    deep: { label: 'Deep', breadth: 9, rollouts: 8, budget: 7000, selectiveRoots: 4, blurb: '9 lanes · 8 playouts · 4 deep checks' },
 };
+
+const GOAL_ORDER: Array<{ value: Goal; label: string }> = [
+    { value: 'survive', label: 'Survive' },
+    { value: 'score', label: 'Max score' },
+    { value: 'naneinf', label: 'Naneinf' },
+    { value: 'size', label: 'Deck size' },
+];
 
 const DECKS = [
     'Red Deck',
@@ -299,6 +312,7 @@ function StatsStrip({ result, progress }: { result: EngineResult | null; progres
         { label: 'Playouts', value: (stats?.rollouts ?? progress?.rollouts ?? 0).toLocaleString() },
         { label: 'Nodes/s', value: (stats?.nodesPerSecond ?? progress?.nodesPerSecond ?? 0).toLocaleString() },
         { label: 'TT hits', value: (stats?.ttHits ?? 0).toLocaleString() },
+        { label: 'Sel-depth', value: stats ? `${stats.selectiveDepth} plies` : '—' },
         { label: 'Time', value: `${stats?.elapsedMs ?? progress?.elapsedMs ?? 0} ms` },
     ];
     return (
@@ -317,6 +331,116 @@ function StatsStrip({ result, progress }: { result: EngineResult | null; progres
     );
 }
 
+function GoalHud({ result }: { result: EngineResult }) {
+    const metrics = result.goalMetrics;
+    const label = GOAL_LABELS[metrics.goal];
+    const progress = (() => {
+        switch (metrics.goal) {
+            case 'naneinf':
+                return { value: metrics.naneinfProgress * 100, note: `${metrics.ordersToNaneinf.toFixed(1)} orders of magnitude to naneinf` };
+            case 'score':
+                return { value: Math.min(100, (metrics.log10Peak / 12) * 100), note: 'log scale · 10^12 is a monster score' };
+            case 'size':
+                return { value: Math.min(100, (metrics.deckSize / 200) * 100), note: 'target 200 cards' };
+            default:
+                return {
+                    value: (metrics.antesCleared / Math.max(1, result.config.maxAnte)) * 100,
+                    note: `${metrics.antesCleared}/${result.config.maxAnte} antes cleared`,
+                };
+        }
+    })();
+
+    const cells = [
+        { label: 'Peak score', value: formatScore(metrics.peakScore) },
+        { label: 'Peak exponent', value: `10^${metrics.log10Peak.toFixed(2)}` },
+        { label: 'Deck size', value: `${metrics.deckSize} cards` },
+        { label: 'Banked', value: `$${metrics.money}` },
+    ];
+
+    return (
+        <Paper className={classes.goalCard} radius="md">
+            <Group justify="space-between" align="flex-start" wrap="nowrap">
+                <Box>
+                    <Text fz={11} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.1em' }}>
+                        Goal · {label.label}
+                    </Text>
+                    <Text fz="lg" fw={700} ff="monospace">
+                        {metrics.headline}
+                    </Text>
+                    <Text fz="xs" c="dimmed">
+                        {label.blurb}
+                    </Text>
+                </Box>
+                {metrics.naneinf && (
+                    <Badge color="grape" variant="light" size="lg">
+                        naneinf
+                    </Badge>
+                )}
+            </Group>
+            <Progress mt="sm" value={progress.value} color={metrics.goal === 'naneinf' ? 'grape' : 'teal'} size={10} radius="xl" />
+            <Text fz={10} c="dimmed" mt={4}>
+                {progress.note}
+            </Text>
+            <div className={classes.metricRow}>
+                {cells.map(cell => (
+                    <div key={cell.label} className={classes.metricCell}>
+                        <Text fz={10} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.08em' }}>
+                            {cell.label}
+                        </Text>
+                        <Text fz="sm" ff="monospace" fw={700}>
+                            {cell.value}
+                        </Text>
+                    </div>
+                ))}
+            </div>
+        </Paper>
+    );
+}
+
+function PromisingPaths({ paths }: { paths: Array<PromisingPath> }) {
+    if (!paths.length) return null;
+    return (
+        <Paper className={classes.panel} radius="md">
+            <Group gap={6} mb={4}>
+                <IconBolt size={16} color="var(--mantine-color-grape-4)" />
+                <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                    Selective deepening
+                </Text>
+            </Group>
+            <Text fz={10} c="dimmed" mb={8}>
+                The opening moves closest to the leader were re-searched with a wider beam and a bigger rollout budget.
+            </Text>
+            <Stack gap={8}>
+                {paths.map(path => (
+                    <div key={path.key} className={classes.pathRow}>
+                        <Box style={{ minWidth: 0, flex: 1 }}>
+                            <Group gap={6} wrap="nowrap">
+                                <Text fz="sm" fw={600} lineClamp={1}>
+                                    {path.label}
+                                </Text>
+                                {path.adopted && (
+                                    <Badge size="xs" color="teal" variant="light">
+                                        adopted
+                                    </Badge>
+                                )}
+                            </Group>
+                            <Text fz="xs" c="dimmed" lineClamp={1}>
+                                {path.line.join(' → ')}
+                            </Text>
+                            <Text fz={10} c="dimmed" ff="monospace">
+                                {path.plies} plies · {path.nodes.toLocaleString()} nodes · {path.visits.toLocaleString()} playouts
+                            </Text>
+                        </Box>
+                        <Text fz="sm" ff="monospace" fw={700} c={scoreColor(path.score)}>
+                            {fmtScore(path.score)}
+                        </Text>
+                    </div>
+                ))}
+            </Stack>
+        </Paper>
+    );
+}
+
 export function RouteEngine() {
     const storeSeed = useCardStore(state => state.immolateState.seed);
     const [seed, setSeed] = useState(() => normalizeSeed(storeSeed || '') || 'BLUEPRINT');
@@ -324,6 +448,7 @@ export function RouteEngine() {
     const [stake, setStake] = useState('White Stake');
     const [maxAnte, setMaxAnte] = useState<number | string>(8);
     const [effort, setEffort] = useState<Effort>('balanced');
+    const [goal, setGoal] = useState<Goal>('survive');
     const [result, setResult] = useState<EngineResult | null>(null);
     const [progress, setProgress] = useState<EngineProgress | null>(null);
     const [status, setStatus] = useState<'idle' | 'thinking' | 'done' | 'error'>('idle');
@@ -331,6 +456,7 @@ export function RouteEngine() {
     const [opened, setOpened] = useState<string | null>(null);
     const workerRef = useRef<Worker | null>(null);
     const autoRan = useRef(false);
+    const lastGoal = useRef(goal);
 
     const run = useCallback(
         (nextSeed?: string) => {
@@ -345,6 +471,8 @@ export function RouteEngine() {
                 breadth: preset.breadth,
                 rollouts: preset.rollouts,
                 timeBudgetMs: preset.budget,
+                goal,
+                selectiveRoots: preset.selectiveRoots,
             };
             setSeed(resolvedSeed);
             setError(null);
@@ -380,7 +508,7 @@ export function RouteEngine() {
             };
             worker.postMessage({ config });
         },
-        [seed, deck, stake, maxAnte, effort]
+        [seed, deck, stake, maxAnte, effort, goal]
     );
 
     useEffect(() => {
@@ -389,6 +517,14 @@ export function RouteEngine() {
         run();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // Switching goals is a strong signal that you want a new answer.
+    useEffect(() => {
+        if (lastGoal.current === goal) return;
+        lastGoal.current = goal;
+        run();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [goal]);
 
     useEffect(() => () => workerRef.current?.terminate(), []);
 
@@ -449,8 +585,9 @@ export function RouteEngine() {
                                 Route Engine
                             </Title>
                             <Text fz="sm" c="dimmed" maw={620}>
-                                Type a seed. The engine rolls a deterministic route space, plays random lines through it and
-                                scores every path in centipawns — eval bar, principal variation, candidate moves and all.
+                                Type a seed and pick a goal. The engine builds a deterministic route space, plays random
+                                lines through it, then re-searches the most promising openings deeper before it commits to a
+                                route — scored in centipawns, chess-engine style.
                             </Text>
                         </Box>
                     </Group>
@@ -461,7 +598,7 @@ export function RouteEngine() {
 
                 <Divider my="md" />
 
-                <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="sm">
+                <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
                     <TextInput
                         label="Seed"
                         placeholder="BLUEPRINT"
@@ -482,6 +619,18 @@ export function RouteEngine() {
                         onChange={value => value && setMaxAnte(Number(value))}
                         allowDeselect={false}
                     />
+                    <Box>
+                        <Text fz="sm" fw={500} mb={4}>
+                            Goal
+                        </Text>
+                        <SegmentedControl
+                            fullWidth
+                            size="xs"
+                            value={goal}
+                            onChange={value => setGoal(value as Goal)}
+                            data={GOAL_ORDER}
+                        />
+                    </Box>
                     <Box>
                         <Text fz="sm" fw={500} mb={4}>
                             Search effort
@@ -520,7 +669,7 @@ export function RouteEngine() {
                         Random seed
                     </Button>
                     <Text fz="xs" c="dimmed">
-                        {EFFORT[effort].blurb}
+                        {EFFORT[effort].blurb} · goal: {GOAL_LABELS[goal].blurb}
                     </Text>
                 </Group>
             </Paper>
@@ -569,7 +718,7 @@ export function RouteEngine() {
                             <Group justify="space-between" align="flex-start" wrap="nowrap">
                                 <Box>
                                     <Text fz={11} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.1em' }}>
-                                        Engine eval
+                                        {GOAL_LABELS[result.goal].label} objective
                                     </Text>
                                     <Group gap="xs" align="baseline">
                                         <Text className={classes.scoreBig} c={scoreColor(score)}>
@@ -583,6 +732,9 @@ export function RouteEngine() {
                                     <Text fz="sm" c="dimmed" maw={420}>
                                         {result.verdict}
                                     </Text>
+                                    <Text fz="xs" c="dimmed" mt={2}>
+                                        {result.goalMetrics.headline} · position eval {fmtScore(result.evalPawns)}
+                                    </Text>
                                 </Box>
                                 <Stack gap={6} align="flex-end">
                                     {outcomeBadge}
@@ -595,7 +747,10 @@ export function RouteEngine() {
                                 </Stack>
                             </Group>
 
-                            <EvalBar score={score} />
+                            <EvalBar score={result.evalPawns} />
+                            <Text fz={10} c="dimmed" mt={4}>
+                                positional eval {fmtScore(result.evalPawns)} · the bar tracks survival, not the goal
+                            </Text>
 
                             <StatsStrip result={result} progress={progress} />
                         </Paper>
@@ -635,6 +790,8 @@ export function RouteEngine() {
                             </div>
                         </Paper>
                     </div>
+
+                    <GoalHud result={result} />
 
                     <div className={classes.lowerGrid}>
                         <Stack gap="md">
@@ -702,7 +859,7 @@ export function RouteEngine() {
                                                         Ante {summary.ante}
                                                     </Text>
                                                     <Text fz="xs" ff="monospace" c="dimmed">
-                                                        {summary.strength.toFixed(0)} / {summary.requirement.toFixed(0)}
+                                                        {summary.strength.toFixed(0)} / {summary.requirement.toFixed(0)} · score {formatScore(summary.blindScore)}
                                                     </Text>
                                                 </Group>
                                                 <Progress
@@ -717,6 +874,8 @@ export function RouteEngine() {
                                     })}
                                 </Stack>
                             </Paper>
+
+                            <PromisingPaths paths={result.promisingPaths} />
 
                             <Paper className={classes.panel} radius="md">
                                 <Group gap={6} mb={8}>

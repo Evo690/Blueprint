@@ -17,6 +17,8 @@ export interface DeckMods {
     jokerSlots: number;
     handLevel: number;
     deckBonus: number;
+    /** starting card count - the "deck size" goal grows this */
+    deckSize: number;
     lives: number;
     blindReward: number;
     note: string;
@@ -28,6 +30,7 @@ export function deckMods(deck: string): DeckMods {
         jokerSlots: 5,
         handLevel: 0,
         deckBonus: 0,
+        deckSize: 52,
         lives: 2,
         blindReward: 0,
         note: 'Standard deck',
@@ -50,13 +53,13 @@ export function deckMods(deck: string): DeckMods {
         case 'Ghost Deck':
             return { ...base, note: 'Spectrals are stronger' };
         case 'Abandoned Deck':
-            return { ...base, deckBonus: 2, note: 'No face cards, leaner deck' };
+            return { ...base, deckBonus: 2, deckSize: 40, note: 'No face cards, leaner deck' };
         case 'Checkered Deck':
             return { ...base, deckBonus: 3, note: 'Two suits, flush value' };
         case 'Zodiac Deck':
             return { ...base, handLevel: 2, note: 'Starts with planet cards' };
         case 'Painted Deck':
-            return { ...base, startMoney: 5, note: '+2 hand size' };
+            return { ...base, startMoney: 5, deckSize: 62, note: '+2 hand size, bigger deck' };
         case 'Anaglyph Deck':
             return { ...base, note: 'Double tags when skipping' };
         case 'Plasma Deck':
@@ -251,8 +254,8 @@ export class SeedWorld {
                 return { label: `Tarot: +${boost} power`, powerBoost: boost };
             }
             case 'standard': {
-                const deckBonus = rng.range(2, 4);
-                return { label: `Deck upgrade +${deckBonus}`, deckBonus };
+                const cards = rng.range(2, 4);
+                return { label: `Deck +${cards} cards`, deckBonus: cards, cards };
             }
             case 'spectral': {
                 if (rng.chance(0.16)) {

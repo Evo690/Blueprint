@@ -24,16 +24,61 @@ The **Engine** tab plans a whole run from a seed, the way a chess engine plans a
   target, economy and interest, joker synergy, spare lives, positional development and the pressure
   of being under target - so routes can be compared the way engine lines are.
 
+### Goals
+
+The engine searches *toward* something. Pick the goal in the Engine tab:
+
+| goal | what it optimises |
+| --- | --- |
+| `survive` | finish the run in the healthiest position |
+| `score` | biggest single-blind score the route can reach |
+| `naneinf` | push the score exponent toward Balatro's overflow point (1.8e308) |
+| `size` | grow the deck while still clearing the blinds |
+
+Each goal changes the objective the beam maximises (position is still valued, just traded against
+the target) and adds its own readout: peak blind score, peak exponent (`10^x` and how many orders of
+magnitude are still missing for naneinf), deck size, banked cash.
+
+### Selective deepening
+
+After the main iterative-deepening pass, the opening moves that are still within striking distance
+of the leader are re-searched with a wider beam and a bigger rollout budget, using the time that is
+left in the budget. Deeper information can change the answer - if a re-searched opening beats the
+main line it is adopted, and the UI marks it. This is the engine spending its clock on the lines
+that might actually win instead of every line equally.
+
 The output mirrors a chess engine readout: an eval bar and score, the principal variation (the best
 route, decision by decision), a candidate move table with win percentages and score deltas, the eval
-curve over the run, six raw random playouts, and a search log with depth, nodes, playouts and
-nodes/second. Everything runs in a Web Worker, so the UI keeps streaming while the beam deepens.
+curve over the run, the selective-deepening table, six raw random playouts, and a search log with
+depth, sel-depth, nodes, playouts, transposition hits and nodes/second. Everything runs in a Web
+Worker, so the UI keeps streaming while the beam deepens.
 
 Scoring is a planning model over Blueprint's card pools, not a dump of the in-game RNG.
+
+## Standalone engine (headless)
+
+The same engine runs from a terminal, no browser involved:
+
+```bash
+npm run engine -- --seed BLUEPRINT --goal naneinf --effort deep
+npm run engine -- --seed 2K9H9HN --goal size --ante 6
+npm run engine -- --seed AAAAAAAA --json > route.json
+```
+
+Bundle it into a single file that runs on plain node:
+
+```bash
+npm run engine:build          # -> engine/dist/route-engine.mjs
+node engine/dist/route-engine.mjs --seed BLUEPRINT --goal score
+```
+
+Flags: `--seed/-s`, `--deck`, `--stake`, `--ante`, `--goal/-g`, `--effort`, `--time`,
+`--breadth`, `--rollouts`, `--selective`, `--json`, `--help`. See `engine/README.md`.
 
 Files:
 
 * `src/modules/routeEngine/` - RNG, content tables, world generation, evaluation and the search
 * `src/components/blueprint/engineView/` - the dark-mode UI
-* `___tests___/routeEngine.spec.ts` - determinism, well-formedness and time-budget tests
+* `engine/` - standalone CLI (`cli.ts` entry, `cli/report.ts` parsing + formatting)
+* `___tests___/routeEngine.spec.ts` - determinism, goals, selective deepening, CLI and formatting tests
 

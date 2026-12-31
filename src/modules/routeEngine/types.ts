@@ -1,5 +1,15 @@
 import type { Edition, JokerDef, JokerTrait, PackKind, Rarity, TagEffect } from './content';
 
+/**
+ * What the engine is trying to maximise.
+ *
+ * - `survive`  finish the run with the healthiest possible position
+ * - `score`    highest single-blind score the route can reach
+ * - `naneinf`  push the score exponent toward Balatro's overflow point (1.8e308)
+ * - `size`     biggest deck you can build while still finishing
+ */
+export type Goal = 'survive' | 'score' | 'naneinf' | 'size';
+
 export interface EngineConfig {
     seed: string;
     deck: string;
@@ -11,6 +21,9 @@ export interface EngineConfig {
     rollouts: number;
     /** hard stop so the UI never hangs */
     timeBudgetMs: number;
+    goal: Goal;
+    /** how many promising opening moves get a second, deeper search */
+    selectiveRoots: number;
 }
 
 export interface OwnedJoker {
@@ -32,6 +45,8 @@ export interface GameState {
     jokers: Array<OwnedJoker>;
     handLevel: number;
     deckBonus: number;
+    /** number of playing cards in the deck - the "size" goal chases this */
+    deckSize: number;
     vouchers: number;
     /** rerolls used in the shop we are standing in */
     rerolls: number;
@@ -47,6 +62,10 @@ export interface GameState {
     bossKills: number;
     packs: number;
     peakStrength: number;
+    /** best single-blind score the route has reached */
+    peakScore: number;
+    /** sum of every blind score along the route */
+    totalScore: number;
     spent: number;
     earned: number;
     dead: boolean;
@@ -70,6 +89,8 @@ export interface PackCard {
     handLevels?: number;
     deckBonus?: number;
     powerBoost?: number;
+    /** playing cards added to the deck */
+    cards?: number;
 }
 
 export interface PackOffer {
@@ -125,6 +146,7 @@ export function stateKey(state: GameState): string {
         state.lives,
         state.handLevel,
         state.deckBonus,
+        state.deckSize,
         state.vouchers,
         state.rerolls,
         state.bought.join('.'),
@@ -132,6 +154,7 @@ export function stateKey(state: GameState): string {
         state.freeJoker ? 1 : 0,
         state.freeRerolls,
         jokers,
+        Math.round(state.peakScore),
         state.dead ? 1 : 0,
         state.completed ? 1 : 0,
     ].join('|');
@@ -186,6 +209,8 @@ export interface AnteSummary {
     jokers: Array<string>;
     skips: number;
     boss: string;
+    blindScore: number;
+    deckSize: number;
 }
 
 export interface EngineStats {
@@ -197,18 +222,58 @@ export interface EngineStats {
     elapsedMs: number;
     nodesPerSecond: number;
     linesExplored: number;
+    /** deepest ply reached while re-searching promising opening moves */
+    selectiveDepth: number;
+    selectiveNodes: number;
+}
+
+export interface GoalMetrics {
+    goal: Goal;
+    objective: number;
+    peakScore: number;
+    totalScore: number;
+    log10Peak: number;
+    /** true when the route's score passes Balatro's overflow point */
+    naneinf: boolean;
+    /** 0..1 progress toward naneinf on a log scale */
+    naneinfProgress: number;
+    /** how many orders of magnitude are still missing */
+    ordersToNaneinf: number;
+    deckSize: number;
+    money: number;
+    antesCleared: number;
+    headline: string;
+}
+
+export interface PromisingPath {
+    key: string;
+    label: string;
+    detail: string;
+    score: number;
+    /** plies the engine got through when it re-searched this opening */
+    plies: number;
+    nodes: number;
+    visits: number;
+    line: Array<string>;
+    adopted: boolean;
 }
 
 export interface EngineResult {
     seed: string;
     seedHash: string;
     config: EngineConfig;
+    goal: Goal;
+    /** the objective the search maximised (goal dependent) */
     scorePawns: number;
     scoreCentipawns: number;
+    /** positional evaluation, independent of the goal */
+    evalPawns: number;
     breakdown: EvalBreakdown;
     winRate: number;
     pv: Array<RouteStep>;
     rootMoves: Array<MoveAnalysis>;
+    promisingPaths: Array<PromisingPath>;
+    goalMetrics: GoalMetrics;
     evalHistory: Array<{ ply: number; eval: number }>;
     anteSummaries: Array<AnteSummary>;
     stats: EngineStats;
@@ -224,7 +289,7 @@ export interface EngineResult {
 }
 
 export interface EngineProgress {
-    phase: 'searching' | 'deepening' | 'done';
+    phase: 'searching' | 'deepening' | 'selective' | 'done';
     depth: number;
     plies: number;
     score: number;
@@ -234,4 +299,6 @@ export interface EngineProgress {
     rollouts: number;
     elapsedMs: number;
     nodesPerSecond: number;
+    /** root move currently being re-searched, when in the selective pass */
+    selective?: string;
 }

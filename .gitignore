@@ -134,3 +134,6 @@ dist
 
 .idea
 .vite
+
+# standalone route engine build output
+engine/dist/

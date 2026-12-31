@@ -1,5 +1,15 @@
 import { EDITION_POWER } from './content';
-import { evaluate, round2, strength, verdictFor, winRate } from './evaluate';
+import {
+    blindScore,
+    evaluate,
+    goalMetrics,
+    goalObjective,
+    log10,
+    round2,
+    strength,
+    verdictFor,
+    winRate,
+} from './evaluate';
 import { Rng } from './rng';
 import { BLIND_LABELS, SeedWorld } from './world';
 import { moveKey, stateKey } from './types';
@@ -9,10 +19,12 @@ import type {
     EngineProgress,
     EngineResult,
     GameState,
+    Goal,
     Move,
     MoveAnalysis,
     OwnedJoker,
     PackCard,
+    PromisingPath,
     RouteStep,
 } from './types';
 import type { Edition, JokerTrait, TagEffect } from './content';
@@ -21,6 +33,8 @@ const now = (): number =>
     typeof performance !== 'undefined' && typeof performance.now === 'function'
         ? performance.now()
         : Date.now();
+
+const fmtPawns = (pawns: number): string => `${pawns > 0 ? '+' : ''}${pawns.toFixed(2)}`;
 
 // ---------------------------------------------------------------------------
 // State
@@ -36,6 +50,7 @@ export function initialState(world: SeedWorld): GameState {
         jokers: [],
         handLevel: world.deck.handLevel,
         deckBonus: world.deck.deckBonus,
+        deckSize: world.deck.deckSize,
         vouchers: 0,
         rerolls: 0,
         bought: [],
@@ -48,6 +63,8 @@ export function initialState(world: SeedWorld): GameState {
         bossKills: 0,
         packs: 0,
         peakStrength: 0,
+        peakScore: 0,
+        totalScore: 0,
         spent: 0,
         earned: 0,
         dead: false,
@@ -247,6 +264,7 @@ function applyTag(state: GameState, tag: TagEffect, world: SeedWorld): void {
             break;
         case 'deck':
             state.deckBonus += tag.deckBonus;
+            state.deckSize += tag.deckBonus;
             break;
         case 'joker':
             if (canTakeJoker(world, state, 'base')) {
@@ -260,6 +278,16 @@ function applyTag(state: GameState, tag: TagEffect, world: SeedWorld): void {
             state.freeRerolls += 1;
             break;
     }
+}
+
+/** Score the blind you are standing in front of, and compound the deck. */
+function bookBlind(state: GameState): void {
+    const score = blindScore(state);
+    state.totalScore += score;
+    state.peakScore = Math.max(state.peakScore, score);
+    // Deck-trait jokers keep adding cards every blind they survive.
+    const growth = state.jokers.filter(j => j.traits.includes('deck')).length;
+    if (growth > 0) state.deckSize += growth;
 }
 
 export function applyMove(state: GameState, world: SeedWorld, move: Move): GameState {
@@ -279,6 +307,7 @@ export function applyMove(state: GameState, world: SeedWorld, move: Move): GameS
             const req = world.requirement(state.ante, state.blind);
             const str = strength(state);
             const beaten = str >= req;
+            bookBlind(next);
             if (beaten) {
                 const gained = world.reward(state.ante, state.blind);
                 next.money += gained;
@@ -352,6 +381,7 @@ export function applyMove(state: GameState, world: SeedWorld, move: Move): GameS
             }
             if (card.handLevels) next.handLevel += card.handLevels;
             if (card.deckBonus) next.deckBonus += card.deckBonus;
+            if (card.cards) next.deckSize += card.cards;
             if (card.powerBoost && next.jokers.length > 0) {
                 let best = 0;
                 for (let i = 1; i < next.jokers.length; i++) {
@@ -510,8 +540,10 @@ function noteFor(move: Move, before: GameState, after: GameState, world: SeedWor
         const joker = after.jokers[after.jokers.length - 1];
         const soldOrBought = purchases.some(p => p.kind === 'sell');
         if (soldOrBought) return 'Trading up: the weakest joker makes way for real power.';
+        if (joker?.traits.includes('retrigger')) return 'Retriggers multiply the xmult chain - the core of any naneinf chase.';
         if (joker?.traits.includes('xmult')) return 'xmult is the currency of the late antes - priority pickup.';
         if (joker?.traits.includes('scaling')) return 'Scaling joker: it grows every ante you survive.';
+        if (joker?.traits.includes('deck')) return 'Deck-trait joker: it keeps feeding the deck size every blind.';
         if (joker?.traits.includes('econ')) return 'Economy pickup that feeds interest and rerolls.';
         if (joker && joker.power >= 13) return 'Big stat stick, straight into the strength total.';
         if (joker) return 'Cheap strength now, keeps the tempo up.';
@@ -543,15 +575,42 @@ interface Line {
     rolloutMean: number;
 }
 
-function rolloutValue(state: GameState, world: SeedWorld, rng: Rng, steps: number): number {
+interface SearchContext {
+    world: SeedWorld;
+    config: EngineConfig;
+    goal: Goal;
+    tt: Map<string, number>;
+    deadline: number;
+    nodes: number;
+    rollouts: number;
+    ttHits: number;
+    linesExplored: number;
+    collapsedAtAnte: number | null;
+}
+
+const outOfTime = (ctx: SearchContext): boolean => now() > ctx.deadline;
+
+function staticEvalOf(state: GameState, ctx: SearchContext): number {
+    const key = stateKey(state);
+    const cached = ctx.tt.get(key);
+    if (cached !== undefined) {
+        ctx.ttHits += 1;
+        return cached;
+    }
+    const value = goalObjective(state, ctx.world, ctx.goal);
+    ctx.tt.set(key, value);
+    return value;
+}
+
+function rolloutValue(state: GameState, ctx: SearchContext, rng: Rng, steps: number): number {
     let current = state;
     for (let i = 0; i < steps; i++) {
-        if (current.dead || current.completed || current.ante > world.config.maxAnte) break;
-        const moves = legalMoves(current, world);
+        if (current.dead || current.completed || current.ante > ctx.config.maxAnte) break;
+        const moves = legalMoves(current, ctx.world);
         if (!moves.length) break;
-        current = applyMove(current, world, moves[rng.int(moves.length)]);
+        current = applyMove(current, ctx.world, moves[rng.int(moves.length)]);
     }
-    return evaluate(current, world).total;
+    return goalObjective(current, ctx.world, ctx.goal);
 }
 
 interface SampleRollout {
@@ -570,7 +629,85 @@ function sampleRollout(state: GameState, world: SeedWorld, rng: Rng, steps: numb
         path.push(describeMove(move, current, world).label.replace(/\s+/g, ' '));
         current = applyMove(current, world, move);
     }
-    return { score: evaluate(current, world).total, path };
+    return { score: goalObjective(current, world, world.config.goal), path };
+}
+
+interface BeamResult {
+    best: Line | null;
+    completed: boolean;
+    depthReached: number;
+}
+
+/**
+ * Beam search from any position. Every candidate move is scored by blending its
+ * static evaluation with the average endpoint of a batch of random playouts.
+ * Dead lines are dropped from the beam unless nothing is left alive.
+ */
+function beamSearch(
+    rootState: GameState,
+    plies: number,
+    breadth: number,
+    rollouts: number,
+    ctx: SearchContext
+): BeamResult {
+    const rootScore = staticEvalOf(rootState, ctx);
+    let beam: Array<Line> = [
+        { state: rootState, moves: [], score: rootScore, staticEval: rootScore, rolloutMean: rootScore },
+    ];
+    let depthReached = 0;
+
+    for (let ply = 0; ply < plies; ply++) {
+        if (outOfTime(ctx)) return { best: beam[0] ?? null, completed: false, depthReached };
+
+        const candidates: Array<Line> = [];
+        for (const entry of beam) {
+            if (entry.state.dead || entry.state.completed || entry.state.ante > ctx.config.maxAnte) {
+                candidates.push(entry);
+                continue;
+            }
+            for (const move of legalMoves(entry.state, ctx.world)) {
+                ctx.nodes += 1;
+                const child = applyMove(entry.state, ctx.world, move);
+                const childKey = stateKey(child);
+                const staticValue = staticEvalOf(child, ctx);
+                const rng = new Rng([ctx.world.seed, 'roll', childKey]);
+                const horizon = Math.min(4, Math.max(2, ctx.config.maxAnte - Math.floor(ply / 3)));
+                let sum = 0;
+                for (let i = 0; i < rollouts; i++) {
+                    sum += rolloutValue(child, ctx, rng, horizon);
+                    ctx.rollouts += 1;
+                }
+                candidates.push({
+                    state: child,
+                    moves: [...entry.moves, move],
+                    score: 0.62 * (sum / rollouts) + 0.38 * staticValue,
+                    staticEval: staticValue,
+                    rolloutMean: sum / rollouts,
+                });
+            }
+        }
+
+        if (!candidates.length) return { best: beam[0] ?? null, completed: false, depthReached };
+
+        candidates.sort((a, b) => b.score - a.score);
+        ctx.linesExplored += candidates.length;
+        const alive = candidates.filter(candidate => !candidate.state.dead);
+        const pool = alive.length ? alive : candidates;
+        if (!alive.length) ctx.collapsedAtAnte = candidates[0].state.ante;
+        const seen = new Set<string>();
+        const nextBeam: Array<Line> = [];
+        for (const candidate of pool) {
+            const key = stateKey(candidate.state);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            nextBeam.push(candidate);
+            if (nextBeam.length >= breadth) break;
+        }
+        beam = nextBeam;
+        depthReached = ply + 1;
+    }
+
+    return { best: beam[0] ?? null, completed: true, depthReached };
 }
 
 export interface ThinkOptions {
@@ -578,134 +715,62 @@ export interface ThinkOptions {
 }
 
 /**
- * Iterative deepening over a beam of routes. Every candidate move gets a batch
- * of random playouts appended to it; the average of where those playouts end up
- * is blended with the static evaluation. Scores are reported in centipawns.
+ * The engine.
+ *
+ * 1. Iterative deepening over a beam, with random playouts attached to every
+ *    candidate move, all judged by the goal objective.
+ * 2. The opening moves are then ranked and the promising ones are re-searched
+ *    deeper with a wider beam and a bigger rollout budget ("selective
+ *    deepening") - the same trick a chess engine uses when it spends its clock
+ *    on the lines that might actually win.
  */
 export function think(config: EngineConfig, options: ThinkOptions = {}): EngineResult {
     const started = now();
     const world = new SeedWorld(config);
     const root = initialState(world);
-    const tt = new Map<string, number>();
     const logs: Array<string> = [];
-
-    let nodes = 0;
-    let rolloutsRun = 0;
-    let ttHits = 0;
-    let linesExplored = 0;
-    let reachedPlies = 0;
-
     const maxPlies = config.maxAnte * 3;
-    const step = 3;
-    const outOfTime = (): boolean => now() - started > config.timeBudgetMs;
 
-    const staticEval = (state: GameState): number => {
-        const key = stateKey(state);
-        const cached = tt.get(key);
-        if (cached !== undefined) {
-            ttHits += 1;
-            return cached;
-        }
-        const value = evaluate(state, world).total;
-        tt.set(key, value);
-        return value;
+    const ctx: SearchContext = {
+        world,
+        config,
+        goal: config.goal,
+        tt: new Map<string, number>(),
+        deadline: started + config.timeBudgetMs * 0.55,
+        nodes: 0,
+        rollouts: 0,
+        ttHits: 0,
+        linesExplored: 0,
+        collapsedAtAnte: null,
     };
 
+    const rootScore = staticEvalOf(root, ctx);
     let best: Line = {
         state: root,
         moves: [],
-        score: staticEval(root),
-        staticEval: staticEval(root),
-        rolloutMean: staticEval(root),
+        score: rootScore,
+        staticEval: rootScore,
+        rolloutMean: rootScore,
     };
-    let deepest: Line | null = null;
-    let collapsedAtAnte: number | null = null;
+    let completedDepth = 0;
 
-    for (let depth = step; depth <= maxPlies; depth += step) {
-        if (outOfTime()) break;
-
-        let beam: Array<Line> = [
-            {
-                state: root,
-                moves: [],
-                score: staticEval(root),
-                staticEval: staticEval(root),
-                rolloutMean: staticEval(root),
-            },
-        ];
-        let beamDied = false;
-
-        for (let ply = 0; ply < depth; ply++) {
-            if (outOfTime()) {
-                beamDied = true;
-                break;
+    for (let depth = 3; depth <= maxPlies; depth += 3) {
+        if (outOfTime(ctx)) break;
+        const result = beamSearch(root, depth, config.breadth, config.rollouts, ctx);
+        if (result.best) {
+            const candidate = result.best;
+            if (
+                candidate.moves.length > best.moves.length ||
+                (candidate.moves.length === best.moves.length && candidate.score > best.score)
+            ) {
+                best = candidate;
             }
-            const candidates: Array<Line> = [];
-            for (const entry of beam) {
-                if (entry.state.dead || entry.state.completed || entry.state.ante > config.maxAnte) {
-                    candidates.push(entry);
-                    continue;
-                }
-                for (const move of legalMoves(entry.state, world)) {
-                    nodes += 1;
-                    const child = applyMove(entry.state, world, move);
-                    const childKey = stateKey(child);
-                    const staticValue = staticEval(child);
-                    const rng = new Rng([world.seed, 'roll', childKey]);
-                    const horizon = Math.min(4, Math.max(2, config.maxAnte - Math.floor(ply / 3)));
-                    let sum = 0;
-                    for (let i = 0; i < config.rollouts; i++) {
-                        sum += rolloutValue(child, world, rng, horizon);
-                        rolloutsRun += 1;
-                    }
-                    const rolloutMean = sum / config.rollouts;
-                    candidates.push({
-                        state: child,
-                        moves: [...entry.moves, move],
-                        score: 0.62 * rolloutMean + 0.38 * staticValue,
-                        staticEval: staticValue,
-                        rolloutMean,
-                    });
-                }
-            }
-
-            if (!candidates.length) {
-                beamDied = true;
-                break;
-            }
-
-
-            candidates.sort((a, b) => b.score - a.score);
-            // Dead lines can never come back, so they only survive the cut when
-            // nothing at all is still alive - that is how a lost run is reported.
-            const alive = candidates.filter(candidate => !candidate.state.dead);
-            const pool = alive.length ? alive : candidates;
-            if (!alive.length) collapsedAtAnte = candidates[0].state.ante;
-            const seen = new Set<string>();
-            const nextBeam: Array<Line> = [];
-            for (const candidate of pool) {
-                const key = stateKey(candidate.state);
-                if (seen.has(key)) continue;
-                seen.add(key);
-                nextBeam.push(candidate);
-                if (nextBeam.length >= config.breadth) break;
-            }
-            beam = nextBeam;
-            linesExplored += candidates.length;
-            reachedPlies = Math.max(reachedPlies, ply + 1);
         }
-
-        // Only trust an iteration that actually ran to its full depth: its head
-        // is the engine's best route at that search depth, death penalty included.
-        if (beam.length && !beamDied) deepest = beam[0];
-        if (beam.length && (beam[0].moves.length > best.moves.length ||
-            (beam[0].moves.length === best.moves.length && beam[0].score > best.score))) {
-            best = beam[0];
-        }
+        if (result.completed) completedDepth = depth;
 
         const elapsed = now() - started;
         logs.push(
-            `depth ${depth} · ${Math.round(elapsed)}ms · ${nodes} nodes · best ${fmtPawns(best.score)} at ply ${best.moves.length}`
+            `depth ${depth}${result.completed ? '' : ' (clock)'} · ${Math.round(elapsed)}ms · ${ctx.nodes} nodes · best ${fmtPawns(best.score)} at ply ${best.moves.length}`
         );
         options.onProgress?.({
             phase: 'deepening',
@@ -714,25 +779,103 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
             score: best.score,
             bestLine: best.moves.map(m => describeMove(m, root, world).label),
             logs: logs.slice(-40),
-            nodes,
-            rollouts: rolloutsRun,
+            nodes: ctx.nodes,
+            rollouts: ctx.rollouts,
             elapsedMs: Math.round(elapsed),
-            nodesPerSecond: elapsed > 0 ? Math.round(nodes / (elapsed / 1000)) : 0,
+            nodesPerSecond: elapsed > 0 ? Math.round(ctx.nodes / (elapsed / 1000)) : 0,
         });
-
-        if (beamDied) break;
+        if (!result.completed) break;
     }
 
-    if (deepest && deepest.moves.length >= best.moves.length) {
-        best = deepest;
-    } else if (deepest && best.moves.length === 0) {
-        best = deepest;
+    // Opening move table, judged by the goal objective.
+    let rootTable = scoreMoves(root, world, config.rollouts, config.goal, ctx);
+
+    // ---- selective deepening ------------------------------------------------
+    ctx.deadline = started + config.timeBudgetMs;
+    const selective: Array<PromisingPath> = [];
+    let adoptedKey: string | null = null;
+    let selectiveDepth = 0;
+    let selectiveNodes = 0;
+    const nodesBeforeSelective = ctx.nodes;
+
+    const leader = rootTable[0];
+    if (leader && config.selectiveRoots > 0) {
+        const margin = config.goal === 'survive' ? 1.2 : 2.5;
+        const promising = rootTable
+            .filter(entry => entry.analysis.score >= leader.analysis.score - margin)
+            .slice(0, Math.max(1, config.selectiveRoots));
+
+        for (const candidate of promising) {
+            if (outOfTime(ctx)) break;
+            const child = applyMove(root, world, candidate.move);
+            const nodesBefore = ctx.nodes;
+            const visitsBefore = ctx.rollouts;
+
+            options.onProgress?.({
+                phase: 'selective',
+                depth: maxPlies,
+                plies: best.moves.length,
+                score: best.score,
+                bestLine: best.moves.map(m => describeMove(m, root, world).label),
+                logs: logs.slice(-40),
+                nodes: ctx.nodes,
+                rollouts: ctx.rollouts,
+                elapsedMs: Math.round(now() - started),
+                nodesPerSecond: 0,
+                selective: candidate.analysis.label,
+            });
+
+            const deep = beamSearch(child, maxPlies - 1, config.breadth + 2, config.rollouts + 2, ctx);
+            if (!deep.best) continue;
+
+            const line: Line = {
+                state: deep.best.state,
+                moves: [candidate.move, ...deep.best.moves],
+                score: deep.best.score,
+                staticEval: deep.best.staticEval,
+                rolloutMean: deep.best.rolloutMean,
+            };
+            selectiveDepth = Math.max(selectiveDepth, line.moves.length);
+
+            const pathLabels: Array<string> = [];
+            let walker = root;
+            for (const step of line.moves.slice(0, 4)) {
+                pathLabels.push(describeMove(step, walker, world).label);
+                walker = applyMove(walker, world, step);
+            }
+
+            const entry: PromisingPath = {
+                key: candidate.analysis.key,
+                label: candidate.analysis.label,
+                detail: candidate.analysis.detail,
+                score: round2(deep.best.score),
+                plies: line.moves.length,
+                nodes: ctx.nodes - nodesBefore,
+                visits: ctx.rollouts - visitsBefore,
+                line: pathLabels,
+                adopted: false,
+            };
+
+            if (
+                line.moves.length > best.moves.length ||
+                (line.moves.length === best.moves.length && line.score > best.score)
+            ) {
+                best = line;
+                adoptedKey = entry.key;
+                logs.push(`selective: ${entry.label} · deeper search wins with ${fmtPawns(line.score)}`);
+            } else {
+                logs.push(`selective: ${entry.label} · ${fmtPawns(deep.best.score)} at ply ${line.moves.length}`);
+            }
+            selective.push(entry);
+        }
     }
+    for (const entry of selective) entry.adopted = entry.key === adoptedKey;
+    selectiveNodes = ctx.nodes - nodesBeforeSelective;
 
-    // Root move table, with the full rollout budget.
-    const rootMoves = scoreMoves(root, world, config.rollouts);
+    // Final root table (deeper information can change the order).
+    rootTable = scoreMoves(root, world, Math.max(3, config.rollouts), config.goal, ctx);
 
-    // Principal variation: walk the winning line and annotate every step.
+    // ---- principal variation ------------------------------------------------
     const pv: Array<RouteStep> = [];
     const anteSummaries: Array<AnteSummary> = [];
     let cursor = root;
@@ -743,7 +886,10 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         const description = describeMove(move, cursor, world);
         const child = applyMove(cursor, world, move);
         const childEval = evaluate(child, world);
-        const alternatives = i === 0 ? rootMoves : scoreMoves(cursor, world, 0);
+        const alternatives =
+            i === 0
+                ? rootTable.map(entry => entry.analysis)
+                : scoreMoves(cursor, world, 0, config.goal).map(entry => entry.analysis);
         const stepStrength = strength(cursor);
         const stepRequirement = world.requirement(cursor.ante, cursor.blind);
 
@@ -774,6 +920,8 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
                 jokers: cursor.jokers.map(j => j.name),
                 skips: cursor.skips,
                 boss: world.bossName(cursor.ante),
+                blindScore: blindScore(cursor),
+                deckSize: cursor.deckSize,
             });
         }
 
@@ -782,7 +930,8 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     }
 
     const finalEval = evaluate(cursor, world);
-    const finalScore = best.moves.length ? best.score : finalEval.total;
+    const metrics = goalMetrics(cursor, world, config.goal);
+    const finalScore = best.moves.length ? best.score : metrics.objective;
 
     // A few random playouts, kept so the search is auditable.
     const randomLines: Array<{ path: Array<string>; score: number }> = [];
@@ -793,9 +942,10 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         logs.push(
             `random line #${i + 1}: ${sample.path.slice(0, 4).join(' → ')} ⇒ ${fmtPawns(sample.score)}`
         );
-        rolloutsRun += 1;
     }
-    logs.push(`line locked: ${fmtPawns(finalScore)} after ${pv.length} decisions`);
+    logs.push(
+        `line locked: ${fmtPawns(finalScore)} · ${config.goal} objective · ${pv.length} decisions · ${log10(cursor.peakScore).toFixed(2)} peak exponent`
+    );
 
     const elapsed = Math.max(1, now() - started);
 
@@ -803,78 +953,107 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         seed: world.seed,
         seedHash: world.hash,
         config,
+        goal: config.goal,
         scorePawns: round2(finalScore),
         scoreCentipawns: Math.round(finalScore * 100),
+        evalPawns: finalEval.total,
         breakdown: finalEval,
-        winRate: winRate(finalScore),
+        winRate: winRate(finalEval.total),
         pv,
-        rootMoves,
+        rootMoves: rootTable.map(entry => entry.analysis),
+        promisingPaths: selective,
+        goalMetrics: metrics,
         evalHistory: pv.map((entry, index) => ({ ply: index + 1, eval: entry.evalAfter })),
         anteSummaries,
         stats: {
-            depth: reachedPlies,
+            depth: completedDepth,
             plies: best.moves.length,
-            nodes,
-            rollouts: rolloutsRun,
-            ttHits,
+            nodes: ctx.nodes,
+            rollouts: ctx.rollouts,
+            ttHits: ctx.ttHits,
             elapsedMs: Math.round(elapsed),
-            nodesPerSecond: Math.round(nodes / (elapsed / 1000)),
-            linesExplored,
+            nodesPerSecond: Math.round(ctx.nodes / (elapsed / 1000)),
+            linesExplored: ctx.linesExplored,
+            selectiveDepth,
+            selectiveNodes,
         },
         logs,
         randomLines,
-        collapsedAtAnte,
         finalState: cursor,
         reachedAnte: cursor.ante,
+        collapsedAtAnte: ctx.collapsedAtAnte,
         outcome: cursor.completed ? 'cleared' : cursor.dead ? 'died' : 'unfinished',
-        verdict: verdictFor(finalScore),
+        verdict: verdictFor(finalEval.total),
     };
 }
 
+export interface ScoredMove {
+    move: Move;
+    analysis: MoveAnalysis;
+}
+
 /** Score every legal move at a position - the engine's move table. */
-export function scoreMoves(state: GameState, world: SeedWorld, rollouts: number): Array<MoveAnalysis> {
+export function scoreMoves(
+    state: GameState,
+    world: SeedWorld,
+    rollouts: number,
+    goal: Goal,
+    ctx?: SearchContext
+): Array<ScoredMove> {
     const moves = legalMoves(state, world);
     if (!moves.length) return [];
-    const rows: Array<MoveAnalysis> = [];
+    const rows: Array<ScoredMove> = [];
 
     for (const move of moves) {
         const child = applyMove(state, world, move);
         const key = stateKey(child);
-        const staticValue = evaluate(child, world).total;
+        const staticValue = goalObjective(child, world, goal);
+        const positional = evaluate(child, world).total;
         let rolloutMean = staticValue;
         if (rollouts > 0) {
             const rng = new Rng([world.seed, 'move', key]);
             let sum = 0;
             for (let i = 0; i < rollouts; i++) {
-                sum += rolloutValue(child, world, rng, 4);
+                sum += ctx ? rolloutValue(child, ctx, rng, 4) : sampleValue(child, world, rng, 4, goal);
+                if (ctx) ctx.rollouts += 1;
             }
             rolloutMean = sum / rollouts;
         }
+        if (ctx) ctx.nodes += 1;
         const score = rollouts > 0 ? 0.62 * rolloutMean + 0.38 * staticValue : staticValue;
         const description = describeMove(move, state, world);
         rows.push({
-            key: moveKey(move),
-            label: description.label,
-            detail: description.detail,
-            score: round2(score),
-            rolloutMean: round2(rolloutMean),
-            staticEval: round2(staticValue),
-            visits: rollouts,
-            winRate: winRate(score),
-            delta: 0,
-            best: false,
+            move,
+            analysis: {
+                key: moveKey(move),
+                label: description.label,
+                detail: description.detail,
+                score: round2(score),
+                rolloutMean: round2(rolloutMean),
+                staticEval: round2(staticValue),
+                visits: rollouts,
+                winRate: winRate(positional),
+                delta: 0,
+                best: false,
+            },
         });
     }
 
-    rows.sort((a, b) => b.score - a.score);
+    rows.sort((a, b) => b.analysis.score - a.analysis.score);
     if (rows.length) {
-        rows[0].best = true;
-        for (const row of rows) row.delta = round2(row.score - rows[0].score);
+        rows[0].analysis.best = true;
+        for (const row of rows) row.analysis.delta = round2(row.analysis.score - rows[0].analysis.score);
     }
     return rows;
 }
 
-function fmtPawns(pawns: number): string {
-    const sign = pawns > 0 ? '+' : '';
-    return `${sign}${pawns.toFixed(2)}`;
+function sampleValue(state: GameState, world: SeedWorld, rng: Rng, steps: number, goal: Goal): number {
+    let current = state;
+    for (let i = 0; i < steps; i++) {
+        if (current.dead || current.completed || current.ante > world.config.maxAnte) break;
+        const moves = legalMoves(current, world);
+        if (!moves.length) break;
+        current = applyMove(current, world, moves[rng.int(moves.length)]);
+    }
+    return goalObjective(current, world, goal);
 }

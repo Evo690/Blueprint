@@ -1,8 +1,17 @@
-import type { EvalBreakdown, GameState } from './types';
+import type { EvalBreakdown, GameState, Goal, GoalMetrics } from './types';
 import type { SeedWorld } from './world';
 
 export const clamp = (value: number, min: number, max: number): number =>
     Math.min(max, Math.max(min, value));
+
+/** Balatro prints "naneinf" once a score stops being representable. */
+export const NANEINF_SCORE = Number.MAX_VALUE;
+/** log10 of the overflow point (~308.25) - the top of the naneinf chase. */
+export const NANEINF_LOG10 = Math.log10(NANEINF_SCORE);
+
+export function log10(value: number): number {
+    return Math.log10(Math.max(1, value));
+}
 
 /** Jokers with a scaling trait keep growing, so they are worth more the later it gets. */
 export function effectivePower(joker: { power: number; traits: ReadonlyArray<string> }, ante: number): number {
@@ -23,8 +32,6 @@ export function strength(state: GameState): number {
         if (joker.traits.includes('xmult')) xmult++;
         if (joker.traits.includes('retrigger')) retrigger++;
     }
-    // Hand levels and deck quality help, but they hit diminishing returns -
-    // joker quality is what actually decides late runs.
     const raw =
         20 +
         sum +
@@ -35,13 +42,36 @@ export function strength(state: GameState): number {
     return raw * synergy;
 }
 
+/**
+ * Projected blind score for the current build: chips x mult, with xmult stacked
+ * through retriggers. This is the number the score / naneinf goals chase.
+ */
+export function blindScore(state: GameState): number {
+    const power = strength(state);
+    const chips = power * 5 + state.handLevel * 14 + state.deckSize * 0.9;
+    let mult = 2;
+    let xProduct = 1;
+    let retriggers = 0;
+    for (const joker of state.jokers) {
+        const value = effectivePower(joker, state.ante);
+        if (joker.traits.includes('mult')) mult += value * 0.55;
+        if (joker.traits.includes('xmult')) xProduct *= 1 + value / 11;
+        if (joker.traits.includes('retrigger')) retriggers += 1;
+    }
+    // Retriggers re-apply the xmult chain - that is how Balatro builds run away.
+    const chain = Math.pow(xProduct, 1 + 0.6 * retriggers);
+    const deckFactor = 1 + Math.max(0, state.deckSize - 52) * 0.02;
+    const score = chips * mult * chain * deckFactor;
+    return Number.isFinite(score) ? Math.round(score) : NANEINF_SCORE;
+}
+
 export function nextRequirement(state: GameState, world: SeedWorld): number {
     return world.requirement(Math.min(state.ante, world.config.maxAnte), state.blind);
 }
 
 /**
- * Static evaluation, in "pawns" (x100 = centipawns, exactly like a chess
- * engine readout). Positive means the route is winning.
+ * Static positional evaluation, in "pawns" (x100 = centipawns, exactly like a
+ * chess engine readout). Positive means the route is winning.
  */
 export function evaluate(state: GameState, world: SeedWorld): EvalBreakdown {
     const str = strength(state);
@@ -80,10 +110,12 @@ export function evaluate(state: GameState, world: SeedWorld): EvalBreakdown {
     const filled = Math.min(state.jokers.length, capacity) / capacity;
     const position = 0.45 * filled + 0.06 * Math.min(state.ante - 1, 8) + 0.08 * Math.min(state.vouchers, 4);
 
+    let total = marginTerm + economy + synergy + consistency + position - risk;
+
     // 7. Threat - being under the very next blind target is a mate-in-N.
     const threat = -2.2 * clamp((req - str) / Math.max(1, req), 0, 1.2);
+    total += threat;
 
-    let total = marginTerm + economy + synergy + consistency + position - risk + threat;
     if (state.completed) total += 0.6; // the run is banked
     if (state.dead) total -= 14;
 
@@ -95,6 +127,75 @@ export function evaluate(state: GameState, world: SeedWorld): EvalBreakdown {
         consistency: round2(consistency),
         risk: round2(-risk + threat),
         position: round2(position),
+    };
+}
+
+/**
+ * The objective the search actually maximises. Every goal still cares about
+ * surviving - it just trades some positional value for its own target.
+ */
+export function goalObjective(state: GameState, world: SeedWorld, goal: Goal): number {
+    const base = evaluate(state, world).total;
+    const peak = log10(state.peakScore);
+    switch (goal) {
+        case 'survive':
+            return round2(base);
+        case 'score':
+            return round2(base * 0.4 + peak * 1.9);
+        case 'naneinf':
+            return round2(base * 0.28 + peak * 2.7);
+        case 'size':
+            return round2(base * 0.4 + state.deckSize * 0.08 + peak * 0.5);
+    }
+}
+
+export function formatScore(value: number): string {
+    if (!Number.isFinite(value) || value >= NANEINF_SCORE) return 'naneinf';
+    if (value < 1000) return Math.round(value).toLocaleString('en-US');
+    if (value < 1e6) return Math.round(value).toLocaleString('en-US');
+    const exponent = Math.floor(Math.log10(value));
+    const mantissa = value / Math.pow(10, exponent);
+    return `${mantissa.toFixed(2)}e${exponent}`;
+}
+
+export function goalMetrics(state: GameState, world: SeedWorld, goal: Goal): GoalMetrics {
+    const peak = state.peakScore;
+    const logPeak = log10(peak);
+    const naneinf = peak >= NANEINF_SCORE;
+    const progress = clamp(logPeak / NANEINF_LOG10, 0, 1);
+    const ordersToNaneinf = Math.max(0, NANEINF_LOG10 - logPeak);
+
+    let headline: string;
+    switch (goal) {
+        case 'score':
+            headline = `peak blind score ${formatScore(peak)}`;
+            break;
+        case 'naneinf':
+            headline = naneinf
+                ? 'naneinf reached'
+                : `10^${logPeak.toFixed(2)} · ${ordersToNaneinf.toFixed(1)} orders short`;
+            break;
+        case 'size':
+            headline = `${state.deckSize} cards in deck`;
+            break;
+        default:
+            headline = `${state.jokers.length} jokers · ${state.lives} ${state.lives === 1 ? 'life' : 'lives'} left`;
+            break;
+    }
+
+    return {
+        goal,
+        objective: goalObjective(state, world, goal),
+        peakScore: peak,
+        totalScore: state.totalScore,
+        log10Peak: round2(logPeak),
+        naneinf,
+        naneinfProgress: progress,
+        ordersToNaneinf: round2(ordersToNaneinf),
+        deckSize: state.deckSize,
+        money: state.money,
+        antesCleared: Math.min(state.ante, world.config.maxAnte) - (state.completed ? 0 : 1),
+        headline,
     };
 }
 
@@ -115,3 +216,10 @@ export function verdictFor(pawns: number): string {
     if (pawns >= -3) return 'Shaky - the build falls behind the blinds';
     return 'Losing - this line collapses before the late antes';
 }
+
+export const GOAL_LABELS: Record<Goal, { label: string; blurb: string }> = {
+    survive: { label: 'Survive', blurb: 'finish the run in the healthiest position' },
+    score: { label: 'Max score', blurb: 'biggest single-blind score' },
+    naneinf: { label: 'Naneinf', blurb: 'chase the score overflow at 1.8e308' },
+    size: { label: 'Deck size', blurb: 'grow the deck while still clearing' },
+};
