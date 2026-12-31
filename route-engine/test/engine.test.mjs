@@ -1,7 +1,7 @@
-import { analyzeRun, traceLine } from '../src/search.js';
+import { analyzeRun, planHorizon, traceLine } from '../src/search.js';
 import {
-  buildStats, createRun, describeState, evaluate, fmt, getShop, legalMoves,
-  moveLabel, resolvePlay, requirement, tagFor, bossFor, voucherFor,
+  bestHand, buildStats, createRun, describeState, evaluate, fmt, getShop, legalMoves,
+  moveLabel, resolvePlay, requirement, snapshot, tagFor, bossFor, voucherFor,
 } from '../src/sim.js';
 
 const seeds = ['7LB9A1C', 'BLUEPRINT', 'AAAAAAA', 'ZZZZZZZ', 'C9EC1AA'];
@@ -98,6 +98,58 @@ for (const seed of seeds) {
   const res = analyzeRun(seed, { depth: 8, width: 3, samples: 2, maxMs: 1200 });
   console.log(`${seed.padEnd(10)} best: ${res.moves[0].label.padEnd(26)} eval ${(res.moves[0].score / 100).toFixed(2)}  (d${res.depth}, ${res.nodes} nodes)`);
   console.log('   ' + res.moves.slice(0, 4).map((m) => `${m.label} ${(m.score / 100).toFixed(2)}`).join(' | '));
+}
+
+console.log('\n=== hand types ===');
+{
+  const base = createRun('7LB9A1C', { deck: 'red' });
+  check('starts on a Pair', bestHand(base).hand.id === 'pair' && bestHand(base).level === 1);
+  const flushFive = { ...base, handLevels: { ...base.handLevels, flush_five: 8 } };
+  check('Flush Five at unlock level beats Pair', bestHand(flushFive).hand.id === 'flush_five');
+  const short = { ...base, handLevels: { ...base.handLevels, flush_five: 7 } };
+  check('Flush Five below unlock is not playable', bestHand(short).hand.id === 'pair');
+  // The Arm drops every hand one level: a hand exactly at its unlock level is lost
+  check('The Arm lowers the hand you can play', bestHand({ ...base, handLevels: { ...base.handLevels, flush_five: 9 } }, 1).hand.id === 'flush_five'
+    && bestHand({ ...base, handLevels: { ...base.handLevels, flush_five: 8 } }, 1).hand.id === 'pair');
+  const planetShop = getShop({ ...base, phase: 'shop' }).filter((i) => i.kind === 'planet');
+  check('planets name the hand they level', planetShop.every((i) => i.hand && i.name.endsWith('Planet')), planetShop.map((i) => i.name).join(', ') || 'none in A1 shop');
+}
+
+console.log('\n=== strategic planner ===');
+{
+  const opts = { deck: 'red', stake: 'white' };
+  const plan = planHorizon('7LB9A1C', opts, { planMs: 1500 });
+  check('plan has a row per ante 2..8', plan.rows.length === 7 && plan.rows[0].ante === 2);
+  check('plan has a boss checkpoint per ante', plan.bosses.length === 8);
+  check('winnable ante is within range', plan.winnableThrough >= 0 && plan.winnableThrough <= 8, `${plan.winnableThrough}`);
+  // the planner must not claim a hand its own line can't reproduce
+  let replayOk = true;
+  for (const row of plan.rows) {
+    if (!row.line.length) continue;
+    const replay = traceLine('7LB9A1C', opts, row.line).state;
+    const best = bestHand(replay);
+    if (!best || Math.abs(best.value - row.value) > 1e-6) replayOk = false;
+  }
+  check('every milestone line replays to its hand', replayOk);
+  const bossRow = plan.bosses.find((b) => b.reached);
+  if (bossRow) {
+    const replay = traceLine('7LB9A1C', opts, bossRow.line).state;
+    check('boss line replays to the same power', Math.abs(snapshot(replay).power - bossRow.power) < 1e-6);
+  }
+  const again = planHorizon('7LB9A1C', opts, { planMs: 1500 });
+  check('planner is deterministic', again.rows.map((r) => r.hand + r.level).join() === plan.rows.map((r) => r.hand + r.level).join());
+  const other = planHorizon('ZZZZZZZ', opts, { planMs: 1500 });
+  check('different seeds get different plans', other.rows.map((r) => r.hand).join() !== plan.rows.map((r) => r.hand).join());
+  console.log('7LB9A1C:', plan.rows.map((r) => `A${r.ante} ${r.hand || '-'} L${r.level}`).join(' | '), `winnable A${plan.winnableThrough}`);
+  console.log('ZZZZZZZ:', other.rows.map((r) => `A${r.ante} ${r.hand || '-'} L${r.level}`).join(' | '), `winnable A${other.winnableThrough}`);
+}
+
+console.log('\n=== selective deepening ===');
+{
+  const res = analyzeRun('7LB9A1C', { depth: 6, width: 3, samples: 2, maxMs: 4000 });
+  const deepened = res.moves.filter((m) => m.deep);
+  check('top lines are searched deeper than the iterative pass', deepened.length > 0 && deepened[0].deep > res.depth, `d${res.depth} → ${deepened.map((m) => m.deep).join(',')}`);
+  check('root moves stay sorted after deepening', res.moves.every((m, i) => i === 0 || res.moves[i - 1].score >= m.score));
 }
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);

@@ -24,8 +24,30 @@ export const BASE_SHOP_SLOTS = 2;
 export const BASE_INTEREST_CAP = 5;
 export const BASE_REROLL_COST = 5;
 
-/** Hand levels: pair-shaped build, which is what most real runs lean on. */
+/** Pair baseline at level 1. Other hands scale this by sqrt(k). */
 export const HAND_BASE = { chips: 52, mult: 3, chipsPerLevel: 16, multPerLevel: 1.2 };
+
+/**
+ * Poker hands, weakest to strongest. High Card is left out: it can't be built
+ * into a plan, and levelled it would outscore a level-1 Pair. `k` scales the Pair baseline (chips and
+ * mult each get sqrt(k)). `unlock` is the hand level a hand needs before a run
+ * can actually play it: Pair is always playable, the rest must be levelled up
+ * by planets, celestial packs or tags first.
+ */
+export const HAND_TYPES = [
+  { id: 'pair', name: 'Pair', k: 1, unlock: 1 },
+  { id: 'two_pair', name: 'Two Pair', k: 1.4, unlock: 2 },
+  { id: 'trips', name: 'Three of a Kind', k: 2, unlock: 3 },
+  { id: 'straight', name: 'Straight', k: 2.5, unlock: 4 },
+  { id: 'flush', name: 'Flush', k: 2.8, unlock: 4 },
+  { id: 'full_house', name: 'Full House', k: 3.2, unlock: 4 },
+  { id: 'quads', name: 'Four of a Kind', k: 4, unlock: 5 },
+  { id: 'straight_flush', name: 'Straight Flush', k: 5, unlock: 6 },
+  { id: 'five', name: 'Five of a Kind', k: 5.5, unlock: 6 },
+  { id: 'flush_house', name: 'Flush House', k: 6, unlock: 7 },
+  { id: 'flush_five', name: 'Flush Five', k: 6.5, unlock: 8 },
+];
+export const HAND_BY_ID = Object.fromEntries(HAND_TYPES.map((h) => [h.id, h]));
 
 export const DECKS = [
   { id: 'red', name: 'Red Deck', blurb: '+1 discard per round', effect: { discards: 1 } },

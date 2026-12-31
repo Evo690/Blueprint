@@ -10,7 +10,7 @@
 import { hashString, makeStream } from './rng.js';
 import {
   ANTE_BASE, BASE_DISCARDS, BASE_HANDS, BASE_INTEREST_CAP, BASE_REROLL_COST,
-  BASE_SHOP_SLOTS, BASE_SLOTS, BLINDS, BOSSES, DECKS, HAND_BASE, JOKER_BY_ID,
+  BASE_SHOP_SLOTS, BASE_SLOTS, BLINDS, BOSSES, DECKS, HAND_BASE, HAND_TYPES, JOKER_BY_ID,
   JOKERS, JOKERS_BY_RARITY, MAX_ANTE, PACKS, PACK_BY_ID, STAKES, TAGS,
   TAG_BY_ID, VOUCHERS, VOUCHER_BY_ID,
 } from './data.js';
@@ -83,7 +83,7 @@ export function createRun(seed, opts = {}) {
     phase: 'blind', // blind | shop | done | dead
 
     money: 4 + (d.money || 0),
-    level: 1 + (d.level || 0),
+    handLevels: Object.fromEntries(HAND_TYPES.map((h) => [h.id, 1 + (h.id === 'pair' ? (d.level || 0) : 0)])),
     handsBonus: d.hands || 0,
     discards: BASE_DISCARDS + (d.discards || 0),
     slots: BASE_SLOTS + (d.slots || 0),
@@ -129,9 +129,51 @@ function applyVoucherEffect(state, voucher) {
   if (e.priceMult) state.priceMult *= e.priceMult;
   if (e.interestCap) state.interestCap += e.interestCap;
   if (e.rerollDiscount) state.rerollDiscount += e.rerollDiscount;
-  if (e.level) state.level += e.level;
+  if (e.level) addLevel(state, seededHand(state.seedHash, 'voucher', state.ante).id, e.level);
   if (e.power) state.powerBonus = (state.powerBonus || 1) * e.power;
   if (e.rerolls) state.rerollCap = (state.rerollCap || 2) + e.rerolls;
+}
+
+/* ------------------------------------------------------------------ *
+ * Poker hands
+ * ------------------------------------------------------------------ */
+
+/** A hand picked by the seed: planets, packs and tags level one of these. */
+export function seededHand(seedHash, ...parts) {
+  return makeStream(seedHash, 'hand', ...parts).pick(HAND_TYPES);
+}
+
+/** Replaces the levels object so cloned states never share it. */
+export function addLevel(state, handId, n) {
+  const cur = state.handLevels[handId] || 1;
+  state.handLevels = { ...state.handLevels, [handId]: cur + n };
+}
+
+function levelSig(s) {
+  return HAND_TYPES.map((h) => s.handLevels[h.id] || 1).join('.');
+}
+
+export function levelSum(s) {
+  return HAND_TYPES.reduce((a, h) => a + (s.handLevels[h.id] || 1), 0);
+}
+
+/**
+ * The strongest hand the run can play: the highest-valued hand that has been
+ * levelled to its unlock level (Pair is always available). `drop` lowers every
+ * hand's level (The Arm).
+ */
+export function bestHand(state, drop = 0) {
+  let best = null;
+  for (const h of HAND_TYPES) {
+    const level = Math.max(1, (state.handLevels[h.id] || 1) - drop);
+    if (level < h.unlock) continue;
+    const root = Math.sqrt(h.k);
+    const chips = (HAND_BASE.chips + HAND_BASE.chipsPerLevel * (level - 1)) * root;
+    const mult = (HAND_BASE.mult + HAND_BASE.multPerLevel * (level - 1)) * root;
+    const value = chips * mult;
+    if (!best || value > best.value) best = { hand: h, level, chips, mult, value };
+  }
+  return best;
 }
 
 export function cloneState(s) {
@@ -144,7 +186,7 @@ export function cloneState(s) {
 export function stateKey(s) {
   const js = s.jokers.map((j) => `${j.id}:${j.ante}${j.negative ? 'n' : ''}`).join('|');
   return [
-    s.ante, s.blind, s.phase, s.money, s.level, s.handsBonus, s.slots, s.shopSlots,
+    s.ante, s.blind, s.phase, s.money, levelSig(s), s.handsBonus, s.slots, s.shopSlots,
     s.interestCap, s.priceMult.toFixed(2), s.rerollDiscount, s.rerollsUsed, s.buysThisShop,
     s.freeItems, s.freeVoucher, s.coupon, s.negativeNext, s.pendingMoney,
     s.deckCards, s.voucherTaken, s.powerBonus || 1, jokersSig(s), s.boughtIds.length,
@@ -179,12 +221,14 @@ function resolveCopy(jokers, index, mode) {
 export function buildStats(state, anteOverride) {
   const ante = anteOverride ?? state.ante;
   const boss = state.blind === 2 && ante === state.ante ? bossFor(state.seedHash, ante) : null;
-  const level = Math.max(1, state.level + (state.ante === ante ? (boss?.level || 0) : 0));
+  const drop = state.ante === ante ? Math.max(0, -(boss?.level || 0)) : 0;
+  const best = bestHand(state, drop);
+  const level = best.level;
   const jokers = state.jokers;
   const count = jokers.length;
 
-  let chips = HAND_BASE.chips + HAND_BASE.chipsPerLevel * (level - 1);
-  let mult = HAND_BASE.mult + HAND_BASE.multPerLevel * (level - 1);
+  let chips = best.chips;
+  let mult = best.mult;
   let xmult = 1;
   let econ = 0;
   let interestBonus = 0;
@@ -232,6 +276,8 @@ export function buildStats(state, anteOverride) {
 
   return {
     level,
+    hand: best.hand.name,
+    handId: best.hand.id,
     chips,
     mult,
     xmult,
@@ -304,7 +350,7 @@ export function resolvePlay(state, sample = 0) {
 export function openPack(state, item, sample = 0) {
   const stream = makeStream(state.seedHash, 'pack', item.key, sample);
   const pack = PACK_BY_ID[item.packId];
-  const out = { joker: null, level: 0, money: 0, deckCards: 0, label: '' };
+  const out = { joker: null, hands: [], money: 0, deckCards: 0, label: '' };
 
   if (pack.id === 'buffoon') {
     const rarity = stream.weighted([['common', 46], ['uncommon', 38], ['rare', 16]]);
@@ -312,12 +358,14 @@ export function openPack(state, item, sample = 0) {
     out.joker = { id: stream.pick(pool).id, negative: stream.chance(0.12) };
     out.label = `${JOKER_BY_ID[out.joker.id].name}${out.joker.negative ? ' (Negative)' : ''}`;
   } else if (pack.id === 'celestial') {
-    out.level = 2;
-    out.label = '+2 hand levels';
+    const hand = stream.pick(HAND_TYPES);
+    out.hands.push({ id: hand.id, n: 2 });
+    out.label = `+2 ${hand.name}`;
   } else if (pack.id === 'arcana') {
     if (stream.chance(0.55)) {
-      out.level = 1;
-      out.label = '+1 hand level';
+      const hand = stream.pick(HAND_TYPES);
+      out.hands.push({ id: hand.id, n: 1 });
+      out.label = `+1 ${hand.name}`;
     } else {
       out.money = 10;
       out.label = '+$10';
@@ -336,8 +384,9 @@ export function openPack(state, item, sample = 0) {
       out.money = 15;
       out.label = '+$15';
     } else {
-      out.level = 2;
-      out.label = '+2 hand levels';
+      const hand = stream.pick(HAND_TYPES);
+      out.hands.push({ id: hand.id, n: 2 });
+      out.label = `+2 ${hand.name}`;
     }
   }
   return out;
@@ -379,11 +428,12 @@ function baseShop(seedHash, ante, blind, reroll, shopSlots) {
       });
     } else {
       const planet = stream.chance(0.6);
+      const hand = planet ? stream.pick(HAND_TYPES) : null;
       items.push({
         kind: planet ? 'planet' : 'tarot', key: id,
-        name: planet ? 'Planet Card' : 'Tarot Card', glyph: planet ? '☄' : '✦',
-        rarity: 'consumable', cost: 3,
-        blurb: planet ? '+1 hand level' : '+$8',
+        name: planet ? `${hand.name} Planet` : 'Tarot Card', glyph: planet ? '☄' : '✦',
+        rarity: 'consumable', cost: 3, hand: hand?.id,
+        blurb: planet ? `+1 level for ${hand.name}` : '+$8',
       });
     }
   }
@@ -612,12 +662,12 @@ function applyItem(state, item, sample) {
         state.money += 3;
       }
     }
-    state.level += out.level;
+    for (const h of out.hands) addLevel(state, h.id, h.n);
     state.money += out.money;
     state.deckCards += out.deckCards;
     return `${item.name} rolled: ${out.label}`;
   } else if (item.kind === 'planet') {
-    state.level += 1;
+    addLevel(state, item.hand, 1);
     return null;
   } else if (item.kind === 'tarot') {
     state.money += 8;
@@ -638,7 +688,7 @@ function applyTag(state, tag, sample) {
   if (e.freeVoucher) state.freeVoucher += e.freeVoucher;
   if (e.coupon) state.coupon += 1;
   if (e.rerollDiscount) state.rerollDiscount += e.rerollDiscount;
-  if (e.level) state.level += e.level;
+  if (e.level) addLevel(state, seededHand(state.seedHash, 'tag', state.ante, state.blind).id, e.level);
   if (e.negative) state.negativeNext += 1;
   if (e.tempHands) state.handsBonus += e.tempHands;
   if (e.gainJoker) {
@@ -702,7 +752,8 @@ export function evaluate(state) {
   v += state.pendingMoney * 0.4;
   v += state.freeItems * 6 + state.freeVoucher * 8;
   v += (state.deckCards - 52) * 0.25;
-  v += (state.level - 1) * 2;
+  // levels into hands the run can't play yet still count a little: they're progress
+  v += (levelSum(state) - HAND_TYPES.length) * 0.6;
   return v;
 }
 
@@ -776,10 +827,33 @@ export function projectRun(state, opts = {}) {
       label: moveLabel(s, best.m),
       money: next.money,
       dead: next.phase === 'dead',
+      snap: snapshot(next),
     });
     s = next;
   }
   return { ante: s.ante, phase: s.phase, reason: s.reason, state: s, steps };
+}
+
+/**
+ * Compact numbers for one point in a run: what hand it can play and how its
+ * power compares with the boss it is facing (or would face).
+ */
+export function snapshot(state) {
+  const stats = buildStats(state);
+  return {
+    ante: state.ante,
+    blind: state.blind,
+    phase: state.phase,
+    money: state.money,
+    hand: stats.hand,
+    handId: stats.handId,
+    level: stats.level,
+    perHand: stats.perHand,
+    hands: stats.hands,
+    power: stats.perHand * stats.hands,
+    bossReq: requirement(state, state.ante, 2),
+    jokers: state.jokers.length,
+  };
 }
 
 /** Numbers for the inspector card. */

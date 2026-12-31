@@ -1,10 +1,10 @@
 /*
  * Engine worker: runs the search off the main thread and streams `info` lines
- * back, chess-engine style. Also projects the best line forward to a finish.
+ * back, chess-engine style. Then projects the best line to a finish and runs
+ * the strategic planner (best hand before each ante, how far the run is winnable).
  */
 
-import { analyzeRun, traceLine } from './search.js';
-import { projectRun } from './sim.js';
+import { analyzeRun, planHorizon, projectLine } from './search.js';
 
 self.onmessage = (event) => {
   const msg = event.data;
@@ -18,24 +18,13 @@ self.onmessage = (event) => {
 
     let projection = null;
     const best = result.moves?.[0];
-    if (best) {
-      const line = best.pv.map((p) => ({ t: p.type, idx: p.idx, sample: p.sample }));
-      const traced = traceLine(payload.seed, payload, line);
-      const proj = projectRun(traced.state);
-      projection = {
-        ante: proj.ante,
-        phase: proj.phase,
-        reason: proj.reason || '',
-        money: proj.state.money,
-        level: proj.state.level,
-        jokers: proj.state.jokers.map((j) => j.id),
-        endAnte: traced.state.ante,
-        endPhase: traced.state.phase,
-        steps: proj.steps,
-      };
-    }
+    if (best) projection = projectLine(payload.seed, payload, best.pv);
 
     self.postMessage({ type: 'done', result, projection });
+
+    const planMs = Math.max(400, Math.min(1500, (payload.maxMs || 2500) * 0.5));
+    const plan = planHorizon(payload.seed, payload, { planMs });
+    self.postMessage({ type: 'plan', plan });
   } catch (err) {
     self.postMessage({ type: 'error', message: err?.message || String(err) });
   }

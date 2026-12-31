@@ -1728,3 +1728,57 @@ input[type="range"]::-moz-range-thumb {
     transition-duration: 0.001ms !important;
   }
 }
+
+
+/* ---------- strategic plan ---------- */
+.plan-head { margin-bottom: 10px; }
+.plan-win {
+  font-family: var(--display, inherit);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.plan-win.good { color: var(--green); }
+.plan-win.mid { color: var(--gold); }
+.plan-win.bad { color: var(--red); }
+.plan-sub { font-size: 11.5px; margin-top: 2px; }
+.plan-label {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #8a93a6);
+  margin: 12px 0 6px;
+}
+.plan-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.plan-row {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  grid-template-areas: "ante hand" "ante how";
+  column-gap: 8px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.plan-ante { grid-area: ante; font-weight: 700; color: var(--cyan); align-self: center; }
+.plan-hand { grid-area: hand; font-size: 13px; }
+.plan-lv { color: var(--gold); font-variant-numeric: tabular-nums; }
+.plan-how { grid-area: how; font-size: 11px; color: var(--muted, #8a93a6); line-height: 1.35; }
+.plan-how .muted { opacity: 0.7; }
+.plan-bosses { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.plan-boss {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 5px 7px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.03);
+}
+.plan-boss .pb-ante { font-weight: 700; }
+.plan-boss .pb-m { font-variant-numeric: tabular-nums; }
+.plan-boss.safe { border-color: rgba(124, 245, 177, 0.35); color: var(--green); }
+.plan-boss.tight { border-color: rgba(255, 180, 84, 0.4); color: var(--gold); }
+.plan-boss.lose { border-color: rgba(255, 90, 110, 0.4); color: var(--red); }
+.plan-boss.na { opacity: 0.45; }

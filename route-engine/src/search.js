@@ -10,8 +10,10 @@
  */
 
 import {
-  applyMove, createRun, evaluate, getShop, legalMoves, moveLabel, movePrior, stateKey,
+  applyMove, bestHand, createRun, evaluate, getShop, legalMoves, moveLabel, movePrior,
+  projectRun, snapshot, stateKey,
 } from './sim.js';
+import { HAND_TYPES } from './data.js';
 
 const INF = 1e9;
 
@@ -40,6 +42,9 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
     maxMs: opts.maxMs ?? 2600,
     started: t0,
     stopped: false,
+    // iterative deepening gets the first 60% of the budget; the rest is kept
+    // for deepening the most promising lines (see deepenPromising)
+    deadline: t0 + (opts.maxMs ?? 2600) * 0.6,
     evalCache: new Map(),
     best: null,
     iteration: 0,
@@ -47,7 +52,7 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
 
   const checkBudget = () => {
     if (ctx.stopped) throw new StopSearch();
-    if (ctx.nodes >= ctx.maxNodes || Date.now() - t0 > ctx.maxMs) {
+    if (ctx.nodes >= ctx.maxNodes || Date.now() > ctx.deadline) {
       ctx.stopped = true;
       throw new StopSearch();
     }
@@ -56,6 +61,7 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
   const maxDepth = clampDepth(opts.depth ?? 8);
   let lastComplete = null;
   let rootMoves = [];
+  let completedDepth = 0;
 
   for (let depth = 1; depth <= maxDepth; depth++) {
     ctx.iteration = depth;
@@ -63,6 +69,7 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
     try {
       const result = searchRoot(root, depth, ctx, checkBudget, rootMoves);
       lastComplete = result;
+      completedDepth = depth;
       rootMoves = result.moves;
       hooks.onInfo?.({
         depth,
@@ -81,12 +88,35 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
     }
     if (Date.now() - t0 > ctx.maxMs * 0.6) break;
   }
+  ctx.iteration = completedDepth || ctx.iteration;
 
   if (!lastComplete) {
     // budget was too small for even one ply: fall back to static ordering
     const fallback = staticRoot(root, ctx);
     lastComplete = fallback;
     rootMoves = fallback.moves;
+  } else if (rootMoves.length > 1) {
+    // selective deepening: spend the rest of the budget on the few lines that
+    // are close to the best, searching them deeper than the rest
+    ctx.stopped = false;
+    ctx.deadline = t0 + (opts.maxMs ?? 2600);
+    const deep = deepenPromising(root, rootMoves, ctx, checkBudget, DEEPEN_EXTRA, completedDepth);
+    if (deep.deepened.length) {
+      rootMoves = deep.moves;
+      lastComplete = { score: rootMoves[0].score, pv: rootMoves[0].pv, moves: rootMoves };
+      hooks.onInfo?.({
+        depth: completedDepth + DEEPEN_EXTRA,
+        score: lastComplete.score,
+        nodes: ctx.nodes,
+        evals: ctx.leafEvals,
+        nps: Math.round(ctx.nodes / Math.max(0.001, (Date.now() - t0) / 1000)),
+        ms: Date.now() - t0,
+        pv: lastComplete.pv,
+        moves: rootMoves,
+        firstMove: rootMoves[0],
+        deepened: deep.deepened,
+      });
+    }
   }
 
   return {
@@ -104,6 +134,69 @@ export function analyzeRun(seed, opts = {}, hooks = {}) {
     deck: root.deckId,
     stake: root.stakeId,
   };
+}
+
+const DEEPEN_EXTRA = 1;
+const DEEPEN_TOP = 2;
+const DEEPEN_MARGIN = 120; // centi-antes: only lines this close to the best
+
+/**
+ * Re-search the root moves that are close to the best, DEEPEN_EXTRA plies
+ * deeper than the iterative pass reached. Each move is updated only once its
+ * deeper search completes, so an abort leaves a consistent list behind.
+ */
+function deepenPromising(root, rootMoves, ctx, checkBudget, extra, depth) {
+  const best = rootMoves[0].score;
+  const targets = rootMoves
+    .slice(0, DEEPEN_TOP)
+    .filter((m) => m.score >= best - DEEPEN_MARGIN);
+  const shop = getShop(root);
+  const deepened = [];
+  const moves = rootMoves.slice();
+  if (!targets.length) return { moves, deepened };
+  try {
+    for (const entry of targets) {
+      checkBudget();
+      const { score, pv, sample } = scoreRootMove(root, entry.move, depth + extra, ctx, checkBudget, shop);
+      const idx = moves.indexOf(entry);
+      moves[idx] = {
+        ...entry,
+        score,
+        deep: depth + extra,
+        pv: [{ ...entry.pv[0], sample }].concat(pv),
+      };
+      deepened.push(entry.label);
+    }
+  } catch (err) {
+    if (!(err instanceof StopSearch)) throw err;
+  } finally {
+    moves.sort((a, b) => b.score - a.score);
+    const rootAlts = moves.slice(0, 4).map((m) => ({ label: m.label, score: m.score, type: m.move.t }));
+    for (const m of moves) if (m.pv[0]) m.pv[0] = { ...m.pv[0], alts: rootAlts };
+  }
+  return { moves, deepened };
+}
+
+/** Score one root move at a fixed depth (chance moves average their samples). */
+function scoreRootMove(root, move, depth, ctx, checkBudget, shop) {
+  if (sampled(move, shop)) {
+    let sum = 0;
+    let bestChild = null;
+    let bestSample = 0;
+    for (let s = 0; s < ctx.samples; s++) {
+      const { state: next } = applyMove(root, move, s);
+      const child = searchMax(next, depth - 1, -INF, INF, ctx, checkBudget);
+      sum += child.score;
+      if (!bestChild || child.score > bestChild.score) {
+        bestChild = child;
+        bestSample = s;
+      }
+    }
+    return { score: sum / ctx.samples, pv: bestChild?.pv || [], sample: bestSample };
+  }
+  const { state: next } = applyMove(root, move, 0);
+  const child = searchMax(next, depth - 1, -INF, INF, ctx, checkBudget);
+  return { score: child.score, pv: child.pv, sample: 0 };
 }
 
 function staticRoot(root, ctx) {
@@ -309,6 +402,29 @@ function leafEval(state, ctx) {
   return v;
 }
 
+/**
+ * Project a searched line to the end of the run (greedy continuation) and
+ * package the numbers the UI shows. `pv` is a list of search entries.
+ */
+export function projectLine(seed, opts, pv) {
+  const line = pv.map((p) => ({ t: p.type, idx: p.idx, sample: p.sample }));
+  const traced = traceLine(seed, opts, line);
+  const proj = projectRun(traced.state);
+  const best = bestHand(proj.state);
+  return {
+    ante: proj.ante,
+    phase: proj.phase,
+    reason: proj.reason || '',
+    money: proj.state.money,
+    handName: best?.hand.name || '',
+    handLevel: best?.level || 0,
+    jokers: proj.state.jokers.map((j) => j.id),
+    endAnte: traced.state.ante,
+    endPhase: traced.state.phase,
+    steps: proj.steps,
+  };
+}
+
 /* ------------------------------------------------------------------ *
  * Replay a line (used to draw the map and the RNG log)
  * ------------------------------------------------------------------ */
@@ -347,4 +463,170 @@ export function traceLine(seed, opts, moves, { sample = 0 } = {}) {
     if (state.phase === 'dead' || state.phase === 'done') break;
   }
   return { state, frames };
+}
+
+/* ------------------------------------------------------------------ *
+ * Strategic planner
+ *
+ * The line search above answers "what is the best move now". The planner
+ * answers the questions a player asks before a run: what is the strongest
+ * poker hand this seed can get me before each ante, and how far down the
+ * ladder can the run still win?
+ *
+ * It is a beam search over whole runs. Every node is a run state; the beam
+ * keeps the lines whose best hand is strongest (eval breaks ties). Each
+ * boss checkpoint records how much power the line has against that boss, and
+ * the last boss that a surviving line clears with power to spare is where the
+ * seed stops being winnable.
+ * ------------------------------------------------------------------ */
+
+const PLAN_WIDTH = 48;
+const PLAN_STEPS = 400;
+
+function lineOf(node) {
+  const moves = [];
+  for (let n = node; n && n.move; n = n.parent) moves.push({ t: n.move.t, idx: n.move.idx, sample: n.sample });
+  return moves.reverse();
+}
+
+function handRank(state) {
+  const best = bestHand(state, 0);
+  return best ? best.value : 0;
+}
+
+/**
+ * How close the run is to unlocking a stronger hand, 0..1. Levels put into a
+ * hand that can't be played yet still count, so the beam can see progress.
+ */
+function handProgress(state) {
+  let top = 0;
+  for (const h of HAND_TYPES) {
+    if (h.unlock <= 1) continue;
+    const lvl = Math.min(state.handLevels[h.id] || 1, h.unlock);
+    top = Math.max(top, (lvl - 1) / (h.unlock - 1));
+  }
+  return top;
+}
+
+export function planHorizon(seed, opts = {}, hooks = {}) {
+  const t0 = Date.now();
+  const maxMs = opts.planMs ?? 1500;
+  const width = opts.planWidth ?? PLAN_WIDTH;
+  const root = createRun(seed, opts);
+  const rootNode = { parent: null, move: null, sample: 0, state: root };
+
+  let frontier = [rootNode];
+  let nodes = 0;
+  let steps = 0;
+  // best alive node per ante (by hand value), and best boss checkpoint per ante
+  const bestByAnte = new Map();
+  const bossByAnte = new Map();
+  let finished = null;
+
+  const record = (node) => {
+    const st = node.state;
+    if (st.phase === 'dead') return;
+    const value = handRank(st);
+    const cur = bestByAnte.get(st.ante);
+    if (!cur || value > cur.value) bestByAnte.set(st.ante, { value, node });
+    if (st.blind === 2 && st.phase === 'blind') {
+      const snap = snapshot(st);
+      const margin = snap.power / Math.max(1, snap.bossReq);
+      const bcur = bossByAnte.get(st.ante);
+      if (!bcur || margin > bcur.margin) bossByAnte.set(st.ante, { margin, snap, node });
+    }
+    if (st.phase === 'done') finished = node;
+  };
+
+  while (frontier.length && steps < PLAN_STEPS && Date.now() - t0 < maxMs) {
+    steps++;
+    const children = [];
+    for (const node of frontier) {
+      const st = node.state;
+      const moves = legalMoves(st);
+      for (const move of moves) {
+        // the planner follows world 0 (the seed's primary draw) so every line
+        // it reports replays exactly; it never picks the lucky world after the fact
+        const { state: next } = applyMove(st, move, 0);
+        nodes++;
+        const child = { parent: node, move, sample: 0, state: next };
+        record(child);
+        if (next.phase !== 'dead') children.push(child);
+      }
+    }
+    // rank by hand first, economy and eval second; drop duplicate positions
+    const seen = new Set();
+    const ranked = [];
+    for (const c of children) {
+      if (c.state.phase === 'done') { ranked.push({ c, key: Infinity }); continue; }
+      const k = stateKey(c.state) + '#' + handRank(c.state).toFixed(0);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      ranked.push({
+        c,
+        key: 100 * Math.log2(Math.max(1, handRank(c.state)))
+          + 25 * handProgress(c.state)
+          + 0.25 * evaluate(c.state),
+      });
+    }
+    ranked.sort((a, b) => b.key - a.key);
+    frontier = ranked.slice(0, width).map((r) => r.c);
+    hooks.onProgress?.({ steps, nodes, ante: frontier[0]?.state.ante ?? 0 });
+    if (finished) break;
+  }
+
+  // hand milestones: strongest hand reached before each ante starts
+  const rows = [];
+  let running = null;
+  for (let ante = 2; ante <= 8; ante++) {
+    const cand = bestByAnte.get(ante - 1);
+    if (cand && (!running || cand.value > running.value)) running = cand;
+    const snap = running ? snapshot(running.node.state) : null;
+    rows.push({
+      ante,
+      hand: snap?.hand || null,
+      handId: snap?.handId || null,
+      level: snap?.level || 0,
+      value: running?.value || 0,
+      line: running ? lineOf(running.node) : [],
+    });
+  }
+
+  // boss checkpoints: how much power the best line brings to each boss
+  const bosses = [];
+  let winnableThrough = 0;
+  for (let ante = 1; ante <= 8; ante++) {
+    const b = bossByAnte.get(ante);
+    const row = b
+      ? {
+        ante,
+        reached: true,
+        power: b.snap.power,
+        req: b.snap.bossReq,
+        margin: b.margin,
+        hand: b.snap.hand,
+        level: b.snap.level,
+        line: lineOf(b.node),
+      }
+      : { ante, reached: false, power: 0, req: 0, margin: 0, hand: null, level: 0, line: [] };
+    bosses.push(row);
+    if (b && b.margin >= 1 && winnableThrough === ante - 1) winnableThrough = ante;
+  }
+  if (finished) winnableThrough = 8;
+
+  // replay each reported line once to get its human-readable steps
+  const withSteps = (line) => traceLine(seed, opts, line).frames.slice(1).map((f) => f.label);
+  for (const r of rows) r.steps = r.line.length ? withSteps(r.line) : [];
+  for (const b of bosses) b.steps = b.line.length ? withSteps(b.line) : [];
+
+  return {
+    seed: root.seed,
+    rows,
+    bosses,
+    winnableThrough,
+    finished: !!finished,
+    nodes,
+    steps,
+    ms: Date.now() - t0,
+  };
 }

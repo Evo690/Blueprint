@@ -7,7 +7,7 @@
  */
 
 import { DECKS, MAX_ANTE, STAKES } from './data.js';
-import { analyzeRun, traceLine } from './search.js';
+import { analyzeRun, planHorizon, projectLine, traceLine } from './search.js';
 import { projectRun } from './sim.js';
 import * as P from './ui/panels.js';
 import { buildRouteModel, renderRouteMap, renderSpark } from './ui/map.js';
@@ -63,6 +63,7 @@ const dom = {
   rollsCount: $('rolls-count'),
   candidates: $('candidates'),
   forks: $('forks'),
+  plan: $('plan'),
   inspector: $('inspector'),
   inspectorWhere: $('inspector-where'),
   manifest: $('manifest'),
@@ -73,6 +74,7 @@ const state = {
   result: null,
   live: null,
   projection: null,
+  plan: null,
   trace: null,
   selectedMove: 0,
   selectedFrame: -1,
@@ -217,6 +219,7 @@ function analyze() {
   state.live = null;
   state.result = null;
   state.projection = null;
+  state.plan = null;
   state.trace = null;
   state.selectedMove = 0;
   state.selectedFrame = -1;
@@ -259,6 +262,7 @@ function ensureWorker() {
       const msg = ev.data || {};
       if (msg.type === 'info') handleInfo(msg.info);
       else if (msg.type === 'done') handleDone(msg.result, msg.projection);
+      else if (msg.type === 'plan') handlePlan(msg.plan);
       else if (msg.type === 'error') handleError(msg.message);
     };
     worker.onerror = () => {
@@ -282,22 +286,11 @@ async function runFallback(payload) {
   await new Promise((resolve) => setTimeout(resolve, 40));
   try {
     const result = analyzeRun(payload.seed, payload, { onInfo: handleInfo });
-    let projection = null;
     const best = result.moves?.[0];
-    if (best) {
-      const line = best.pv.map((p) => ({ t: p.type, idx: p.idx, sample: p.sample }));
-      const traced = traceLine(payload.seed, payload, line);
-      const proj = projectRun(traced.state);
-      projection = {
-        ante: proj.ante,
-        phase: proj.phase,
-        reason: proj.reason || '',
-        endAnte: traced.state.ante,
-        endPhase: traced.state.phase,
-        steps: proj.steps,
-      };
-    }
+    const projection = best ? projectLine(payload.seed, payload, best.pv) : null;
     handleDone(result, projection);
+    const planMs = Math.max(400, Math.min(1500, (payload.maxMs || 2500) * 0.5));
+    handlePlan(planHorizon(payload.seed, payload, { planMs }));
   } catch (err) {
     handleError(err?.message || String(err));
   }
@@ -310,6 +303,11 @@ function handleInfo(info) {
   if (info.moves?.[0]?.pv) {
     state.trace = traceOf(info.moves[0].pv);
   }
+  renderAll();
+}
+
+function handlePlan(plan) {
+  state.plan = plan;
   renderAll();
 }
 
@@ -537,6 +535,9 @@ function renderAll() {
     selected: state.selectedMove,
     onSelect: selectMove,
   });
+
+  // strategic plan
+  P.renderPlan(dom.plan, { plan: state.plan, busy: state.busy });
 
   // forks
   P.renderForks(dom.forks, {

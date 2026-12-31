@@ -32,6 +32,11 @@ and stake. Press **Analyze** to run the search.
 - **Route map**: the chosen line across antes 1–8. Legend: played, skipped,
   shop, died. The dashed ghost path is the projected continuation. Click a node
   to inspect it.
+- **Plan**: the strategy view. The verdict says how far the run is winnable
+  (`Winnable through A6`). Each row is the strongest poker hand the best line can
+  play before that ante, with the buys and skips that get it there. The boss
+  strip shows power against each boss requirement (green ≥1.5×, amber ≥1×,
+  red below 1×).
 - **Timeline**: the principal variation, step by step, with projected `⋯` steps
   at the end.
 - **Candidates / forks**: the ranked first moves with scores, and the forks
@@ -54,6 +59,31 @@ and stake. Press **Analyze** to run the search.
 | `src/ui/map.js` | SVG route map and sparkline |
 | `src/ui/panels.js` | Eval, candidates, forks, timeline, rolls, inspector, manifest, terminal |
 | `test/engine.test.mjs` | Engine checks: `node test/engine.test.mjs` |
+
+## Poker hands
+
+Planets, celestial packs and tags level up a specific poker hand (Flush,
+Four of a Kind, Flush Five, …). Each hand's chips and mult scale from the Pair
+baseline by its tier. A hand only becomes playable once it reaches its unlock
+level. Pair is always playable. The run plays the strongest playable hand, so a
+planet bought for an unplayable hand is progress, not power, until it unlocks.
+
+## Planner
+
+The line search answers "what is the best move now". The planner answers the
+pre-run question: the strongest hand reachable before each ante, and how far the
+run stays winnable. It is a beam search over whole runs. It keeps the lines with
+the strongest hand, with eval as a tiebreak, and records each boss checkpoint.
+
+The planner follows world 0 (the seed's first draw), so each reported line
+replays exactly. It does not pick the lucky draw after the fact. Its verdict is
+"clears on paper" for that world, not a win probability.
+
+## Search
+
+Iterative deepening gets the first 60% of the budget. The remaining time goes to
+selective deepening: the top two root lines within 1.2 antes of the best are
+searched one ply deeper.
 
 ## Scoring
 

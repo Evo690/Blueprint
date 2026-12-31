@@ -143,6 +143,64 @@ export function renderCandidates(el, { moves, selected, onSelect }) {
  * Forks: decisions where the engine had a real choice
  * ------------------------------------------------------------------ */
 
+/** Short list of the decisions that shape a line: shop buys and skips. */
+function keyDecisions(steps = []) {
+  const picks = steps.filter((x) => /^(Buy|Skip)/.test(x));
+  if (!picks.length) return 'no buys or skips';
+  const shown = picks.slice(0, 4).map((x) => escapeHtml(x));
+  const more = picks.length > 4 ? ` <span class="muted">+${picks.length - 4}</span>` : '';
+  return shown.join(' → ') + more;
+}
+
+/**
+ * Strategic plan: strongest hand reachable before each ante on the planner's
+ * best line, and the power margin against each boss.
+ */
+export function renderPlan(el, { plan, busy }) {
+  el.innerHTML = '';
+  if (!plan) {
+    el.appendChild(h('div', 'empty-state', busy ? 'planning the run…' : 'Run an analysis to see the plan.'));
+    return;
+  }
+
+  const win = plan.winnableThrough;
+  const head = h('div', 'plan-head');
+  const verdict = win >= 8 && plan.finished
+    ? 'Winnable through A8'
+    : win > 0 ? `Winnable through A${win}` : 'Not winnable on this line';
+  head.appendChild(h('div', `plan-win ${win >= 8 ? 'good' : win >= 4 ? 'mid' : 'bad'}`, escapeHtml(verdict)));
+  head.appendChild(h('div', 'plan-sub muted',
+    `${plan.nodes.toLocaleString('en-US')} lines planned · ${plan.ms} ms · world 0 (replays exactly)`));
+  el.appendChild(head);
+
+  el.appendChild(h('div', 'plan-label', 'Strongest hand before each ante'));
+  const list = h('ol', 'plan-rows');
+  for (const row of plan.rows) {
+    const li = h('li', 'plan-row');
+    li.appendChild(h('span', 'plan-ante', `A${row.ante}`));
+    const hand = row.hand ? `${escapeHtml(row.hand)} <span class="plan-lv">L${row.level}</span>` : '—';
+    li.appendChild(h('span', 'plan-hand', hand));
+    li.appendChild(h('span', 'plan-how', keyDecisions(row.steps)));
+    li.title = (row.steps || []).join('\n');
+    list.appendChild(li);
+  }
+  el.appendChild(list);
+
+  el.appendChild(h('div', 'plan-label', 'Power against each boss (× requirement)'));
+  const strip = h('div', 'plan-bosses');
+  for (const b of plan.bosses) {
+    const tone = !b.reached ? 'na' : b.margin >= 1.5 ? 'safe' : b.margin >= 1 ? 'tight' : 'lose';
+    const cell = h('div', `plan-boss ${tone}`);
+    cell.appendChild(h('span', 'pb-ante', `A${b.ante}`));
+    cell.appendChild(h('span', 'pb-m', b.reached ? `${b.margin.toFixed(1)}×` : '—'));
+    cell.title = b.reached
+      ? `${fmtShort(b.power)} power vs ${fmtShort(b.req)} · ${b.hand} L${b.level}`
+      : 'line does not reach this boss';
+    strip.appendChild(cell);
+  }
+  el.appendChild(strip);
+}
+
 export function renderForks(el, { pv, onSelect }) {
   el.innerHTML = '';
   if (!pv?.length) {
@@ -367,7 +425,7 @@ export function renderInspector(el, view) {
 
   const grid = h('div', 'insp-grid');
   grid.appendChild(cell('money', `$${state.money}`));
-  grid.appendChild(cell('hand level', `${stats.level}`));
+  grid.appendChild(cell('best hand', `${escapeHtml(stats.hand)} L${stats.level}`));
   grid.appendChild(cell('power', fmt(stats.perHand)));
   grid.appendChild(cell('round score', fmt(stats.perHand * stats.hands)));
   grid.appendChild(cell('hands', `${stats.hands}`));
