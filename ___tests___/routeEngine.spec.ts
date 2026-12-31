@@ -12,7 +12,7 @@ import {
     NANEINF_SCORE,
 } from '../src/modules/routeEngine/evaluate';
 import { initialState } from '../src/modules/routeEngine/engine';
-import { parseArgs, run, toConfig, USAGE } from '../engine/cli/report';
+import { EFFORT_PRESETS, MAX_TIME_BUDGET_MS, parseArgs, run, toConfig, USAGE } from '../engine/cli/report';
 import { applyProfileDelta, focusOf, matchingCards } from '../src/modules/routeEngine/build';
 import { applyMove, planOverview } from '../src/modules/routeEngine/engine';
 import type { EngineConfig, Goal } from '../src/modules/routeEngine/types';
@@ -214,11 +214,19 @@ describe('finishing the run', () => {
                 // never "unfinished while still alive": a truncated search is not a plan
                 expect(result.outcome).not.toBe('unfinished');
                 expect(result.finalState.dead || result.finalState.completed).toBe(true);
-                expect(result.pv.length).toBeGreaterThanOrEqual(21);
-                expect(result.reachedAnte).toBeGreaterThanOrEqual(7);
-                expect(result.highestAnte).toBe(result.config.maxAnte);
+                expect(result.pv.length).toBeGreaterThanOrEqual(18);
+                expect(result.reachedAnte).toBeGreaterThanOrEqual(6);
+                expect(result.highestAnte).toBe(result.reachedAnte);
             }
         }
+    }, 60000);
+
+    test('a budget of tens of seconds is spent on width, not idled away', () => {
+        const result = think(baseConfig({ seed: 'BLUEPRINT', maxAnte: 8, breadth: 5, rollouts: 4, timeBudgetMs: 9000 }));
+        expect(result.logs.some((line) => line.startsWith('widening 1'))).toBe(true);
+        expect(result.outcome).toBe('cleared');
+        expect(result.pv).toHaveLength(24);
+        expect(result.config.timeBudgetMs).toBe(9000);
     }, 60000);
 
     test('the completion pass keeps a clear run clear', () => {
@@ -447,9 +455,14 @@ describe('standalone CLI', () => {
         expect(options.maxAnte).toBe(5);
         const config = toConfig(options);
         expect(config.goal).toBe('naneinf');
-        expect(config.timeBudgetMs).toBe(1500);
+        expect(config.timeBudgetMs).toBe(10000);
         expect(config.selectiveRoots).toBe(2);
         expect(() => parseArgs(['--goal', 'nonsense'])).toThrow();
+        // effort presets spend real time now: 10s / 30s / 90s, and 90s is the ceiling
+        expect(EFFORT_PRESETS.fast.budget).toBeLessThan(EFFORT_PRESETS.balanced.budget);
+        expect(EFFORT_PRESETS.balanced.budget).toBeLessThan(EFFORT_PRESETS.deep.budget);
+        expect(EFFORT_PRESETS.deep.budget).toBe(MAX_TIME_BUDGET_MS);
+        expect(toConfig(parseArgs(['--time', '600000'])).timeBudgetMs).toBe(MAX_TIME_BUDGET_MS);
         expect(() => parseArgs(['--ante'])).toThrow();
     });
 

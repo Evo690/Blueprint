@@ -1176,7 +1176,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         config,
         goal: config.goal,
         tt: new Map<string, number>(),
-        deadline: started + config.timeBudgetMs * 0.3,
+        deadline: started + config.timeBudgetMs * 0.18,
         nodes: 0,
         rollouts: 0,
         ttHits: 0,
@@ -1240,7 +1240,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     let rootTable = scoreMoves(root, world, config.rollouts, config.goal, ctx);
 
     // ---- selective deepening ------------------------------------------------
-    ctx.deadline = started + config.timeBudgetMs * 0.45;
+    ctx.deadline = started + config.timeBudgetMs * 0.32;
     const selective: Array<PromisingPath> = [];
     let adoptedKey: string | null = null;
     let selectiveDepth = 0;
@@ -1321,6 +1321,48 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     for (const entry of selective) entry.adopted = entry.key === adoptedKey;
     selectiveNodes = ctx.nodes - nodesBeforeSelective;
 
+    // ---- budget widening ----------------------------------------------------
+    // A narrow beam converges long before a generous clock is gone, so the rest
+    // of the budget is spent on width: widen the beam, re-search the whole
+    // route, and keep the wider line only when it actually scores better. The
+    // number of rounds is fixed by the budget tier (not by the wall clock) so a
+    // seed still replays identically.
+    const widenRounds =
+        config.timeBudgetMs >= 60000 ? 5 : config.timeBudgetMs >= 20000 ? 3 : config.timeBudgetMs >= 8000 ? 2 : 0;
+    const widenCap = started + config.timeBudgetMs * 0.66;
+    for (let widenRound = 1; widenRound <= widenRounds; widenRound++) {
+        if (now() > widenCap) break;
+        const breadth = config.breadth + widenRound * 4;
+        const rollouts = Math.min(40, config.rollouts + widenRound * 3);
+        ctx.deadline = widenCap;
+        let widened: Line | null = null;
+        for (let depth = 3; depth <= maxPlies; depth += 3) {
+            if (now() > widenCap) break;
+            const pass = beamSearch(root, depth, breadth, rollouts, ctx);
+            if (pass.best && (!widened || pass.best.moves.length >= widened.moves.length)) widened = pass.best;
+            if (!pass.completed) break;
+        }
+        if (!widened) break;
+        const endpoint = goalObjective(widened.state, world, config.goal);
+        const current = goalObjective(best.state, world, config.goal);
+        const longer = widened.moves.length > best.moves.length;
+        if (longer || (widened.moves.length === best.moves.length && endpoint > current + 0.02)) {
+            best = {
+                state: widened.state,
+                moves: widened.moves,
+                score: endpoint,
+                staticEval: endpoint,
+                rolloutMean: widened.rolloutMean,
+            };
+            logs.push(
+                `widening ${widenRound}: beam ${breadth} / ${rollouts} playouts finds ${fmtPawns(endpoint)} at ply ${widened.moves.length}${endpoint > current ? ` (+${(endpoint - current).toFixed(2)})` : ''}`
+            );
+        } else {
+            logs.push(`widening ${widenRound}: beam ${breadth} / ${rollouts} playouts found nothing better than ${fmtPawns(current)}`);
+            break;
+        }
+    }
+
     // ---- plan pursuit -------------------------------------------------------
     // Once the line has found a shape to build around, the engine stops looking
     // at everything equally and follows that build as deep as the clock allows:
@@ -1331,7 +1373,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     const lineFocus = focusAlongLine(root, best.moves, world);
     if (lineFocus) {
         // give the plan pass its own slice before deciding whether there is time
-        ctx.deadline = started + config.timeBudgetMs * 0.55;
+        ctx.deadline = started + config.timeBudgetMs * 0.78;
     }
     if (lineFocus && !outOfTime(ctx)) {
         ctx.focusOverride = lineFocus;

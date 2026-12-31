@@ -130,6 +130,10 @@ line reaches the final ante, a cheap deterministic lookahead plays the rest of t
 plan you are shown always ends at the last blind - cleared, or dead on it. `unfinished` is not a
 result the engine reports.
 
+Budgets are generous - effort presets are 10 s / 30 s / 90 s and `--time` goes up to 90 s - and any
+clock left over after the beam converges goes into widening the search rather than idling. The report
+always prints how much of the budget was actually spent.
+
 Scoring is a planning model over Blueprint's card pools, not a dump of the in-game RNG.
 
 ## Standalone engine builds

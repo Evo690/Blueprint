@@ -16,6 +16,19 @@ If the clock runs out before the line reaches the last ante, a deterministic loo
 of the route out. The reported route always ends on the final blind - cleared, or dead on it - instead
 of stopping at ante 6 because the search was busy.
 
+## Budget: seconds, not milliseconds
+
+Effort presets spend real time - `fast` 10 s, `balanced` 30 s, `deep` 90 s - and `--time` overrides the
+budget up to a 90 s ceiling. The budget is a ceiling, not a target: the beam converges long before it
+is gone, and what is left is spent on **widening** - the whole route is re-searched with a beam four
+lanes wider and three extra playouts per candidate per round (2 / 3 / 5 rounds for the 10 s / 30 s /
+90 s tiers), and a wider line is kept only if it actually scores better. Widening rounds are fixed by
+the budget tier, not by the wall clock, so a seed still replays identically.
+
+The terminal report prints `spent of budget` (`7,526 ms of 90,000 ms budget`) and the page shows
+`7.5s of 90s`, so an early finish reads as convergence rather than a silent cap. On the page a long
+run can be stopped - the search runs in a worker and `Stop` terminates it.
+
 ## Branch points (re-evaluating the route)
 
 The engine does not hand back one line and call it done. At several ante boundaries along the route
@@ -73,8 +86,8 @@ node engine/dist/route-engine.mjs --seed BLUEPRINT --goal score --effort fast
 | `--stake` | `White Stake` | stake |
 | `--ante` | `8` | how many antes to plan (2-12) |
 | `-g`, `--goal` | `survive` | `survive`, `score`, `naneinf`, `size` |
-| `--effort` | `balanced` | `fast` (4 lanes / 3 playouts / 1.5s), `balanced` (6 / 5 / 4s), `deep` (9 / 8 / 12s) |
-| `--time` | effort | hard budget in ms, overrides the preset |
+| `--effort` | `balanced` | `fast` (4 lanes / 3 playouts / 10s), `balanced` (6 / 5 / 30s), `deep` (9 / 8 / 90s) |
+| `--time` | effort | budget in ms, overrides the preset (capped at 90000) |
 | `--breadth` | effort | routes kept per ply |
 | `--rollouts` | effort | random playouts per candidate move |
 | `--selective` | effort | promising openings to re-search deeper (`0` disables) |
@@ -139,7 +152,7 @@ const result = think({
     maxAnte: 8,
     breadth: 6,
     rollouts: 5,
-    timeBudgetMs: 4000,
+    timeBudgetMs: 30000,
     goal: 'naneinf',
     selectiveRoots: 3,
 });

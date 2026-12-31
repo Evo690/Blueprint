@@ -83,6 +83,7 @@
     padding: 6px 4px; border-radius: 7px; cursor: pointer; white-space: nowrap;
   }
   .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .seg button i { font-style: normal; opacity: .6; font-size: 10px; margin-left: 2px; }
   .btn {
     border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
     border-radius: 9px; padding: 9px 14px; font: inherit; cursor: pointer; font-weight: 600;
@@ -243,9 +244,9 @@
     <div class="field col-2">
       <label>Effort</label>
       <div class="seg" id="effort-seg">
-        <button data-effort="fast">Fast</button>
-        <button data-effort="balanced">Balanced</button>
-        <button data-effort="deep">Deep</button>
+        <button data-effort="fast">Fast <i>10s</i></button>
+        <button data-effort="balanced">Balanced <i>30s</i></button>
+        <button data-effort="deep">Deep <i>90s</i></button>
       </div>
     </div>
     <div class="field col-2">
@@ -256,6 +257,7 @@
       <label>&nbsp;</label>
       <div class="actions">
         <button class="btn primary" id="run">Find best route</button>
+        <button class="btn ghost" id="stop" hidden>Stop</button>
         <button class="btn" id="compare">Compare goals</button>
         <button class="btn ghost" id="download-json">JSON</button>
       </div>
@@ -279,10 +281,11 @@ const GOALS = [
   { id: 'naneinf', label: 'Naneinf', blurb: 'chase the score overflow' },
   { id: 'size', label: 'Deck size', blurb: 'grow the deck while clearing' },
 ];
+const MAX_BUDGET = 90000;
 const EFFORT = {
-  fast:     { breadth: 4, rollouts: 3, budget: 1200, selective: 2, branches: 2 },
-  balanced: { breadth: 6, rollouts: 5, budget: 3500, selective: 3, branches: 3 },
-  deep:     { breadth: 9, rollouts: 8, budget: 8000, selective: 4, branches: 4 },
+  fast:     { breadth: 4, rollouts: 3, budget: 10000, selective: 2, branches: 2, label: '10s' },
+  balanced: { breadth: 6, rollouts: 5, budget: 30000, selective: 3, branches: 3, label: '30s' },
+  deep:     { breadth: 9, rollouts: 8, budget: 90000, selective: 4, branches: 4, label: '90s' },
 };
 
 const state = {
@@ -296,6 +299,8 @@ const state = {
   goal: 'survive',
   effort: 'balanced',
   worker: null,
+  cancel: null,
+  aborted: false,
   startedAt: 0,
 };
 
@@ -411,7 +416,7 @@ function readConfig() {
     startAnte,
     breadth: effort.breadth,
     rollouts: effort.rollouts,
-    timeBudgetMs: effort.budget,
+    timeBudgetMs: clamp(effort.budget, 200, MAX_BUDGET),
     goal: state.goal,
     selectiveRoots: effort.selective,
     branches: clamp(Number($('#branches').value) || 0, 0, 6),
@@ -440,13 +445,22 @@ self.onmessage = async (event) => {
       reject(error);
       return;
     }
-    const fail = (error) => { try { worker.terminate(); } catch (e) {} reject(error); };
+    const fail = (error) => {
+      state.cancel = null;
+      state.worker = null;
+      try { worker.terminate(); } catch (e) {}
+      reject(error);
+    };
+    state.worker = worker;
+    state.cancel = () => { state.aborted = true; fail(new Error('stopped')); };
     worker.onerror = (event) => fail(new Error(event.message || 'worker failed'));
     worker.onmessage = (event) => {
       const data = event.data || {};
       if (data.type === 'progress') { state.progress = data.progress; renderProgress(); return; }
       if (data.type === 'error') { fail(new Error(data.error)); return; }
       if (data.type === 'result') {
+        state.cancel = null;
+        state.worker = null;
         try { worker.terminate(); } catch (e) {}
         resolve(data.result);
       }
@@ -461,6 +475,9 @@ async function think(config) {
     return await workerThink(config);
   } catch (error) {
     // No worker (old browser, CSP, file://) - fall back to the main thread.
+    state.cancel = null;
+    const stop = $('#stop');
+    if (stop) stop.hidden = true;
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
     return state.engine.think(config, { onProgress: (progress) => { state.progress = progress; renderProgress(); } });
   }
@@ -474,6 +491,8 @@ async function run() {
   state.startedAt = performance.now();
   $('#run').disabled = true;
   $('#compare').disabled = true;
+  $('#stop').hidden = false;
+  state.aborted = false;
   renderThinking();
   try {
     const config = readConfig();
@@ -485,10 +504,20 @@ async function run() {
     render();
   } finally {
     state.running = false;
+    state.aborted = false;
+    state.cancel = null;
     state.progress = null;
     $('#run').disabled = false;
     $('#compare').disabled = false;
+    $('#stop').hidden = true;
   }
+}
+
+function stopRun() {
+  const cancel = state.cancel;
+  if (!cancel) return;
+  cancel();
+  toast('stopped', 2500);
 }
 
 async function compareGoals() {
@@ -501,7 +530,8 @@ async function compareGoals() {
   for (const goal of GOALS) {
     renderThinking(`comparing goals · ${goal.label}`);
     try {
-      const result = await think({ ...base, goal: goal.id, timeBudgetMs: Math.min(base.timeBudgetMs, 3000) });
+      if (state.aborted) break;
+      const result = await think({ ...base, goal: goal.id, timeBudgetMs: Math.min(base.timeBudgetMs, 15000) });
       rows.push(result);
     } catch (error) {
       toast(`${goal.label}: ${error.message || error}`);
@@ -510,8 +540,11 @@ async function compareGoals() {
   state.comparison = rows;
   state.result = rows[0] || state.result;
   state.running = false;
+  state.aborted = false;
+  state.cancel = null;
   $('#run').disabled = false;
   $('#compare').disabled = false;
+  $('#stop').hidden = true;
   render();
 }
 
@@ -622,7 +655,7 @@ function statsSection(result) {
     ['Plan nodes', stats.planNodes.toLocaleString()],
     ['Branch nodes', (stats.branchNodes || 0).toLocaleString()],
     ['Speed', `${stats.nodesPerSecond.toLocaleString()} n/s`],
-    ['Time', `${stats.elapsedMs} ms`],
+    ['Time', `${(stats.elapsedMs / 1000).toFixed(1)}s of ${Math.round(result.config.timeBudgetMs / 1000)}s`],
   ];
   return `<section class="card"><h3 class="section">Search<span class="line"></span></h3><div class="strip">
     ${items.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}
@@ -812,6 +845,7 @@ $('#run').disabled = true;
 $('#compare').disabled = true;
 $('#run').addEventListener('click', run);
 $('#compare').addEventListener('click', compareGoals);
+$('#stop').addEventListener('click', stopRun);
 $('#random-seed').addEventListener('click', () => {
   const alphabet = '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   let seed = '';
