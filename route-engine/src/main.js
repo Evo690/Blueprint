@@ -8,7 +8,8 @@
 
 import { DECKS, MAX_ANTE, STAKES } from './data.js';
 import { analyzeRun, planHorizon, projectLine, traceLine } from './search.js';
-import { projectRun } from './sim.js';
+import { applyMove, createRun, moveLabel, projectRun } from './sim.js';
+import { gameActionFrom, renderGame } from './ui/game.js';
 import * as P from './ui/panels.js';
 import { buildRouteModel, renderRouteMap, renderSpark } from './ui/map.js';
 
@@ -64,6 +65,7 @@ const dom = {
   candidates: $('candidates'),
   forks: $('forks'),
   plan: $('plan'),
+  game: $('game'),
   inspector: $('inspector'),
   inspectorWhere: $('inspector-where'),
   manifest: $('manifest'),
@@ -75,6 +77,7 @@ const state = {
   live: null,
   projection: null,
   plan: null,
+  game: null,
   trace: null,
   selectedMove: 0,
   selectedFrame: -1,
@@ -159,6 +162,22 @@ function bindEvents() {
   dom.clearLog.addEventListener('click', () => P.clearTerminal(dom.terminal));
 
   dom.copyLine.addEventListener('click', copyLine);
+  dom.game.addEventListener('click', (ev) => {
+    const hit = gameActionFrom(ev.target);
+    if (!hit) return;
+    if (hit.act === 'new') gameNew();
+    else if (hit.act === 'undo') gameUndo();
+    else if (hit.act === 'hint') gameHint();
+    else if (hit.act === 'play') gameMove({ t: 'play' });
+    else if (hit.act === 'skip') gameMove({ t: 'skip' });
+    else if (hit.act === 'reroll') gameMove({ t: 'reroll' });
+    else if (hit.act === 'leave') gameMove({ t: 'leave' });
+    else if (hit.act === 'buy') gameMove({ t: 'buy', idx: [hit.i] });
+    else if (hit.act === 'hint-move') {
+      const m = state.game?.hint?.moves?.[hit.i];
+      if (m) gameMove(m.move);
+    }
+  });
 
   for (const [el, key] of [[dom.depth], [dom.width], [dom.samples], [dom.budget]]) {
     el.addEventListener('change', () => {
@@ -304,6 +323,74 @@ function handleInfo(info) {
     state.trace = traceOf(info.moves[0].pv);
   }
   renderAll();
+}
+
+/* ------------------------------------------------------------------ *
+ * Play mode: you make the decisions, the engine offers hints
+ * ------------------------------------------------------------------ */
+
+function gameNew() {
+  const payload = readSettings();
+  state.game = {
+    seed: payload.seed,
+    opts: payload,
+    states: [createRun(payload.seed, payload)],
+    log: [],
+    hint: null,
+    hintBusy: false,
+  };
+  renderAll();
+}
+
+function gameCurrent() {
+  const g = state.game;
+  return g ? g.states[g.states.length - 1] : null;
+}
+
+function gameMove(move) {
+  const g = state.game;
+  const cur = gameCurrent();
+  if (!g || !cur) return;
+  const label = moveLabel(cur, move);
+  // world 0 throughout, so the play matches the analysis and the planner
+  const { state: next, event } = applyMove(cur, move, 0);
+  g.states.push(next);
+  g.log.push({ text: label, detail: event?.text || '' });
+  g.hint = null;
+  renderAll();
+}
+
+function gameUndo() {
+  const g = state.game;
+  if (!g || g.states.length < 2) return;
+  g.states.pop();
+  g.log.pop();
+  g.hint = null;
+  renderAll();
+}
+
+function gameHint() {
+  const g = state.game;
+  const cur = gameCurrent();
+  if (!g || !cur || g.hintBusy) return;
+  g.hintBusy = true;
+  g.hint = null;
+  renderAll();
+  // yield so the "thinking" state paints before the search blocks the page
+  setTimeout(() => {
+    try {
+      const res = analyzeRun(g.seed, { ...g.opts, from: cur, maxMs: 900, depth: 6 });
+      if (state.game === g) {
+        g.hint = {
+          depth: res.depth,
+          moves: res.moves.slice(0, 4).map((m) => ({ label: m.label, score: m.score, move: { t: m.move.t, idx: m.move.idx } })),
+        };
+      }
+    } finally {
+      if (state.game === g) g.hintBusy = false;
+      renderAll();
+    }
+  }, 30);
 }
 
 function handlePlan(plan) {
@@ -535,6 +622,9 @@ function renderAll() {
     selected: state.selectedMove,
     onSelect: selectMove,
   });
+
+  // play panel
+  renderGame(dom.game, { game: state.game });
 
   // strategic plan
   P.renderPlan(dom.plan, { plan: state.plan, busy: state.busy });

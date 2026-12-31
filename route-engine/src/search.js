@@ -10,8 +10,8 @@
  */
 
 import {
-  applyMove, bestHand, createRun, evaluate, getShop, legalMoves, moveLabel, movePrior,
-  projectRun, snapshot, stateKey,
+  applyMove, bestHand, cloneState, createRun, evaluate, getShop, legalMoves, moveLabel,
+  movePrior, projectRun, snapshot, stateKey,
 } from './sim.js';
 import { HAND_TYPES } from './data.js';
 
@@ -32,7 +32,8 @@ function sampled(move, shopItems) {
 
 export function analyzeRun(seed, opts = {}, hooks = {}) {
   const t0 = Date.now();
-  const root = createRun(seed, opts);
+  // `from` analyses a position mid-run (the play panel's hint) instead of a fresh seed
+  const root = opts.from ? cloneState(opts.from) : createRun(seed, opts);
   const ctx = {
     nodes: 0,
     leafEvals: 0,

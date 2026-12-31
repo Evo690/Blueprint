@@ -22,6 +22,17 @@ python3 -m http.server 3000 --bind 0.0.0.0
 Open `http://localhost:3000/`. Enter a seed (or press the dice) and choose deck
 and stake. Press **Analyze** to run the search.
 
+## Play a run
+
+The **Play this run** panel is the game itself. You make every decision: play or
+skip each blind, buy from the shop, reroll, or leave. **Ask engine** runs a
+search from your current position and lists its top moves, and **Play** takes
+one. **Undo** steps back. Play uses world 0 (the seed's first draw), the same
+world the analysis and planner use, so the engine's numbers match your run.
+
+Limits: the panel offers single shop purchases only (the search also considers
+pairs), and it does not model cards in hand or discards.
+
 ## Using it
 
 - **Eval card**: the live eval, win chance, projected end ante, and search stats

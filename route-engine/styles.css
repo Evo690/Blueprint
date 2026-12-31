@@ -1782,3 +1782,45 @@ input[type="range"]::-moz-range-thumb {
 .plan-boss.tight { border-color: rgba(255, 180, 84, 0.4); color: var(--gold); }
 .plan-boss.lose { border-color: rgba(255, 90, 110, 0.4); color: var(--red); }
 .plan-boss.na { opacity: 0.45; }
+
+
+/* ---------- play panel ---------- */
+.game-top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.game-where { font-weight: 700; font-size: 16px; }
+.game-stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.game-stats b { color: var(--text); }
+.game-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.025);
+  display: grid;
+  gap: 8px;
+}
+.game-card.hint { border-color: rgba(124, 245, 177, 0.35); }
+.game-card-title { font-weight: 700; font-size: 14px; }
+.game-numbers { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; }
+.game-numbers b.good { color: var(--green); }
+.game-numbers b.warn { color: var(--red); }
+.game-items { display: grid; gap: 6px; }
+.game-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: rgba(255,255,255,0.03); }
+.game-item-main { min-width: 0; }
+.game-item-name { font-size: 13px; }
+.game-owned { font-size: 12px; color: var(--muted); }
+.tag-free { color: var(--green); font-size: 11px; }
+.game-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.gbtn {
+  font: inherit; font-size: 12.5px; padding: 6px 12px; border-radius: 8px;
+  background: rgba(255,255,255,0.05); color: var(--text); border: 1px solid var(--border); cursor: pointer;
+}
+.gbtn:hover:not(:disabled) { border-color: var(--cyan); }
+.gbtn.primary { background: rgba(124, 245, 177, 0.14); border-color: rgba(124, 245, 177, 0.5); }
+.gbtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.game-banner { padding: 10px 12px; border-radius: 10px; font-weight: 600; }
+.game-banner.won { background: rgba(124,245,177,0.12); color: var(--green); }
+.game-banner.lost { background: rgba(255,77,109,0.12); color: var(--red); }
+.game-log { margin-top: 10px; font-size: 12px; display: grid; gap: 3px; max-height: 150px; overflow: auto; }
+.game-log-line span:first-child { color: var(--text-soft); }
+.game-hint { margin-top: 8px; }
+.game-intro p { color: var(--muted); font-size: 13px; }
+.small { font-size: 11.5px; }
