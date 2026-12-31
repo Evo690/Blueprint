@@ -27,6 +27,7 @@ import { BLIND_LABELS, SeedWorld } from './world';
 import { moveKey, stateKey } from './types';
 import type {
     AnteSummary,
+    BranchPoint,
     EngineConfig,
     EngineProgress,
     EngineResult,
@@ -771,6 +772,28 @@ interface BeamResult {
 }
 
 /**
+ * The line a beam should report: the best *endpoint* it holds, not just the top
+ * of the last ply. The beam ranks candidates by blended score while searching,
+ * which is the right thing mid-search but the wrong thing to hand back - a line
+ * that ends dead must never be preferred to one that finishes the run.
+ */
+function bestEndpoint(beam: Array<Line>, ctx: SearchContext): Line | null {
+    if (!beam.length) return null;
+    let best = beam[0];
+    let bestValue = staticEvalOf(best.state, ctx);
+    for (let i = 1; i < beam.length; i++) {
+        const candidate = beam[i];
+        const value = staticEvalOf(candidate.state, ctx);
+        const betterAlive = best.state.dead && !candidate.state.dead;
+        if (betterAlive || (!candidate.state.dead === !best.state.dead && value > bestValue)) {
+            best = candidate;
+            bestValue = value;
+        }
+    }
+    return best;
+}
+
+/**
  * Beam search from any position. Every candidate move is scored by blending its
  * static evaluation with the average endpoint of a batch of random playouts.
  * Dead lines are dropped from the beam unless nothing is left alive.
@@ -789,7 +812,7 @@ function beamSearch(
     let depthReached = 0;
 
     for (let ply = 0; ply < plies; ply++) {
-        if (outOfTime(ctx)) return { best: beam[0] ?? null, completed: false, depthReached };
+        if (outOfTime(ctx)) return { best: bestEndpoint(beam, ctx), completed: false, depthReached };
 
         const candidates: Array<Line> = [];
         for (const entry of beam) {
@@ -811,17 +834,18 @@ function beamSearch(
                     sum += rolloutValue(child, ctx, rng, horizon);
                     ctx.rollouts += 1;
                 }
+                const rolloutMean = rollouts > 0 ? sum / rollouts : staticValue;
                 candidates.push({
                     state: child,
                     moves: [...entry.moves, move],
-                    score: 0.62 * (sum / rollouts) + 0.38 * staticValue + bias,
+                    score: (rollouts > 0 ? 0.62 * rolloutMean + 0.38 * staticValue : staticValue) + bias,
                     staticEval: staticValue,
-                    rolloutMean: sum / rollouts,
+                    rolloutMean,
                 });
             }
         }
 
-        if (!candidates.length) return { best: beam[0] ?? null, completed: false, depthReached };
+        if (!candidates.length) return { best: bestEndpoint(beam, ctx), completed: false, depthReached };
 
         candidates.sort((a, b) => b.score - a.score);
         ctx.linesExplored += candidates.length;
@@ -841,7 +865,65 @@ function beamSearch(
         depthReached = ply + 1;
     }
 
-    return { best: beam[0] ?? null, completed: true, depthReached };
+    return { best: bestEndpoint(beam, ctx), completed: true, depthReached };
+}
+
+/** Where a line first stands at the start of an ante. */
+function anteEntry(
+    root: GameState,
+    moves: Array<Move>,
+    world: SeedWorld,
+    ante: number
+): { ply: number; state: GameState } | null {
+    let cursor = root;
+    for (let i = 0; i < moves.length; i++) {
+        cursor = applyMove(cursor, world, moves[i]);
+        if (cursor.dead || cursor.completed) break;
+        if (cursor.ante === ante && cursor.blind === 0 && cursor.phase === 'blind') {
+            return { ply: i + 1, state: cursor };
+        }
+    }
+    return null;
+}
+
+function walkLine(start: GameState, moves: Array<Move>, world: SeedWorld): GameState {
+    let cursor = start;
+    for (const move of moves) {
+        if (cursor.dead || cursor.completed) break;
+        cursor = applyMove(cursor, world, move);
+    }
+    return cursor;
+}
+
+/**
+ * Positions along the route worth re-evaluating: the start of each ante that the
+ * line actually reached in decent shape. A chess engine re-checks a position it
+ * does not like; this re-searches from these points instead of trusting the one
+ * line the beam produced.
+ */
+function branchCandidates(
+    root: GameState,
+    moves: Array<Move>,
+    world: SeedWorld,
+    count: number
+): Array<{ ante: number; ply: number; state: GameState }> {
+    const rows: Array<{ ante: number; ply: number; state: GameState }> = [];
+    for (let ante = 2; ante <= world.config.maxAnte - 1; ante++) {
+        const entry = anteEntry(root, moves, world, ante);
+        if (!entry) continue;
+        const positional = evaluate(entry.state, world).total;
+        const solid = positional >= -0.8 || strength(entry.state) >= world.requirement(ante, 0) * 0.95;
+        if (!solid) continue;
+        rows.push({ ante, ply: entry.ply, state: entry.state });
+    }
+    if (rows.length <= count) return rows;
+    // spread the branch points across the run instead of clustering them early
+    const picked: Array<{ ante: number; ply: number; state: GameState }> = [];
+    for (let i = 0; i < count; i++) {
+        const index = Math.round((i * (rows.length - 1)) / Math.max(1, count - 1));
+        picked.push(rows[index]);
+    }
+    return picked.filter((row, index, list) => list.findIndex(other => other.ante === row.ante) === index);
 }
 
 /** The first build the chosen line commits to, if any. */
@@ -1047,7 +1129,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         config,
         goal: config.goal,
         tt: new Map<string, number>(),
-        deadline: started + config.timeBudgetMs * 0.45,
+        deadline: started + config.timeBudgetMs * 0.3,
         nodes: 0,
         rollouts: 0,
         ttHits: 0,
@@ -1111,7 +1193,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     let rootTable = scoreMoves(root, world, config.rollouts, config.goal, ctx);
 
     // ---- selective deepening ------------------------------------------------
-    ctx.deadline = started + config.timeBudgetMs * 0.75;
+    ctx.deadline = started + config.timeBudgetMs * 0.45;
     const selective: Array<PromisingPath> = [];
     let adoptedKey: string | null = null;
     let selectiveDepth = 0;
@@ -1200,8 +1282,11 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     const nodesBeforePlan = ctx.nodes;
     let pursuit: StrategyPlan['pursuit'] = null;
     const lineFocus = focusAlongLine(root, best.moves, world);
+    if (lineFocus) {
+        // give the plan pass its own slice before deciding whether there is time
+        ctx.deadline = started + config.timeBudgetMs * 0.55;
+    }
     if (lineFocus && !outOfTime(ctx)) {
-        ctx.deadline = started + config.timeBudgetMs;
         ctx.focusOverride = lineFocus;
         ctx.planBias = 2.4;
         options.onProgress?.({
@@ -1252,6 +1337,109 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         }
     }
     const planNodes = ctx.nodes - nodesBeforePlan;
+
+    // ---- mid-route branching -------------------------------------------------
+    // The line is not taken on faith: the position at the start of several antes
+    // is re-searched from scratch (wider beam, fresh transposition table entry,
+    // the plan bias if a build is live) and compared with the continuation the
+    // main line chose. Better continuations are spliced in.
+    ctx.deadline = started + config.timeBudgetMs;
+    const nodesBeforeBranches = ctx.nodes;
+    const branches: Array<BranchPoint> = [];
+    const branchLimit = Math.max(0, Math.min(config.branches ?? 0, 6));
+    if (branchLimit > 0 && !outOfTime(ctx)) {
+        const targets = branchCandidates(root, best.moves, world, branchLimit).map(row => row.ante);
+        for (let index = 0; index < targets.length; index++) {
+            if (outOfTime(ctx)) break;
+            const ante = targets[index];
+            const pointsLeft = targets.length - index;
+            const remaining = started + config.timeBudgetMs - now();
+            if (remaining < 150) break;
+            ctx.deadline = now() + remaining / pointsLeft;
+
+            const entry = anteEntry(root, best.moves, world, ante);
+            if (!entry) continue;
+            const head = best.moves.slice(0, entry.ply);
+            const baselineMoves = best.moves.slice(entry.ply);
+            const baselineEnd = walkLine(entry.state, baselineMoves, world);
+            const baseline = goalObjective(baselineEnd, world, config.goal);
+            const pliesLeft = maxPlies - entry.ply;
+            if (pliesLeft <= 0) continue;
+
+            const focusAtBranch = focusOf(entry.state);
+            ctx.focusOverride = focusAtBranch;
+            ctx.planBias = focusAtBranch ? 1.2 : 0;
+            const nodesBefore = ctx.nodes;
+            const deep = beamSearch(entry.state, pliesLeft, config.breadth + 4, Math.max(2, config.rollouts - 1), ctx);
+            ctx.focusOverride = null;
+            ctx.planBias = 0;
+            if (!deep.best) continue;
+
+            const alternativeEnd = deep.best.state;
+            const alternative = goalObjective(alternativeEnd, world, config.goal);
+            const gain = alternative - baseline;
+            // Only a continuation that actually goes as deep as the line it is
+            // replacing is comparable - a shorter search must not "win" by dying
+            // early, and it must not lose just because the clock ran out.
+            const comparable = alternativeEnd.ante >= baselineEnd.ante;
+            const adopted = comparable && gain > 0.02;
+            if (adopted) {
+                best = {
+                    state: alternativeEnd,
+                    moves: [...head, ...deep.best.moves],
+                    score: alternative,
+                    staticEval: alternative,
+                    rolloutMean: deep.best.rolloutMean,
+                };
+                logs.push(
+                    `branch ante ${ante}: the position was re-searched and the plan improved by ${fmtPawns(gain)} (${deep.best.moves.length} plies from here)`
+                );
+            } else {
+                logs.push(
+                    `branch ante ${ante}: re-search confirmed the continuation (${fmtPawns(alternative)} vs ${fmtPawns(baseline)})`
+                );
+            }
+
+            const labelOf = (move: Move, before: GameState): string => describeMove(move, before, world).label;
+            const baselineLabels: Array<string> = [];
+            let walker = entry.state;
+            for (const move of baselineMoves.slice(0, 3)) {
+                baselineLabels.push(labelOf(move, walker));
+                walker = applyMove(walker, world, move);
+            }
+            const alternativeLabels: Array<string> = [];
+            walker = entry.state;
+            for (const move of deep.best.moves.slice(0, 3)) {
+                alternativeLabels.push(labelOf(move, walker));
+                walker = applyMove(walker, world, move);
+            }
+
+            branches.push({
+                ante,
+                ply: entry.ply,
+                eval: evaluate(entry.state, world).total,
+                baseline: round2(baseline),
+                alternative: round2(alternative),
+                gain: round2(gain),
+                label: deep.best.moves.length ? labelOf(deep.best.moves[0], entry.state) : '—',
+                baselineLine: baselineLabels,
+                alternativeLine: alternativeLabels,
+                plies: deep.best.moves.length,
+                nodes: ctx.nodes - nodesBefore,
+                adopted,
+                note: adopted
+                    ? `re-searching this position found a better continuation (${fmtPawns(gain)})`
+                    : !comparable
+                      ? `the re-search could not reach ante ${baselineEnd.ante}, so the line stands`
+                      : baselineEnd.dead && alternativeEnd.dead
+                        ? 'every continuation loses from this position - the position is the problem'
+                        : alternativeEnd.dead
+                          ? 'the re-search lost the run here - the line stands'
+                        : `re-searching this position found nothing better (${fmtPawns(gain)}) - the line stands`,
+            });
+        }
+    }
+    const branchNodes = ctx.nodes - nodesBeforeBranches;
 
     // Final root table (deeper information can change the order).
     rootTable = scoreMoves(root, world, Math.max(3, config.rollouts), config.goal, ctx);
@@ -1344,6 +1532,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         pv,
         rootMoves: rootTable.map(entry => entry.analysis),
         promisingPaths: selective,
+        branches,
         strategy,
         goalMetrics: metrics,
         evalHistory: pv.map((entry, index) => ({ ply: index + 1, eval: entry.evalAfter })),
@@ -1360,6 +1549,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
             selectiveDepth,
             selectiveNodes,
             planNodes,
+            branchNodes,
         },
         logs,
         randomLines,

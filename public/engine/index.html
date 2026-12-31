@@ -228,7 +228,7 @@
       </select>
     </div>
     <div class="field col-2">
-      <label for="from-ante">Branch from ante</label>
+      <label for="from-ante">Start at ante</label>
       <select id="from-ante"></select>
     </div>
     <div class="field col-2">
@@ -240,7 +240,7 @@
       <label>Goal</label>
       <div class="seg" id="goal-seg"></div>
     </div>
-    <div class="field col-3">
+    <div class="field col-2">
       <label>Effort</label>
       <div class="seg" id="effort-seg">
         <button data-effort="fast">Fast</button>
@@ -248,7 +248,11 @@
         <button data-effort="deep">Deep</button>
       </div>
     </div>
-    <div class="field col-5">
+    <div class="field col-2">
+      <label for="branches" title="how many positions along the route get re-searched">Branch points</label>
+      <select id="branches"></select>
+    </div>
+    <div class="field col-4">
       <label>&nbsp;</label>
       <div class="actions">
         <button class="btn primary" id="run">Find best route</button>
@@ -276,9 +280,9 @@ const GOALS = [
   { id: 'size', label: 'Deck size', blurb: 'grow the deck while clearing' },
 ];
 const EFFORT = {
-  fast:     { breadth: 4, rollouts: 3, budget: 1200, selective: 2 },
-  balanced: { breadth: 6, rollouts: 5, budget: 3500, selective: 3 },
-  deep:     { breadth: 9, rollouts: 8, budget: 8000, selective: 4 },
+  fast:     { breadth: 4, rollouts: 3, budget: 1200, selective: 2, branches: 2 },
+  balanced: { breadth: 6, rollouts: 5, budget: 3500, selective: 3, branches: 3 },
+  deep:     { breadth: 9, rollouts: 8, budget: 8000, selective: 4, branches: 4 },
 };
 
 const state = {
@@ -368,8 +372,15 @@ function buildSegments() {
     button.addEventListener('click', () => { state.goal = goal.id; syncSegments(); });
     goalSeg.appendChild(button);
   }
+  const branchesSelect = $('#branches');
+  for (let count = 0; count <= 6; count++) branchesSelect.appendChild(new Option(count === 0 ? 'off' : String(count), String(count)));
+  branchesSelect.value = String(EFFORT[state.effort].branches);
   for (const button of document.querySelectorAll('#effort-seg button')) {
-    button.addEventListener('click', () => { state.effort = button.dataset.effort; syncSegments(); });
+    button.addEventListener('click', () => {
+      state.effort = button.dataset.effort;
+      branchesSelect.value = String(EFFORT[state.effort].branches);
+      syncSegments();
+    });
   }
   const from = $('#from-ante');
   const to = $('#to-ante');
@@ -403,6 +414,7 @@ function readConfig() {
     timeBudgetMs: effort.budget,
     goal: state.goal,
     selectiveRoots: effort.selective,
+    branches: clamp(Number($('#branches').value) || 0, 0, 6),
   };
 }
 
@@ -525,6 +537,13 @@ function renderProgress() {
   if (bar) bar.style.width = `${clamp((progress.depth / 24) * 100, 6, 96)}%`;
 }
 
+function branchChip(result) {
+  const branches = result.branches || [];
+  if (!branches.length) return '';
+  const adopted = branches.filter((branch) => branch.adopted).length;
+  return `<span class="chip ${adopted ? 'good' : ''}">${branches.length} branch points${adopted ? ` · ${adopted} improved` : ''}</span>`;
+}
+
 function scoreChip(result) {
   if (result.outcome === 'cleared') return `<span class="chip good">cleared</span>`;
   if (result.outcome === 'died') return `<span class="chip bad">died ante ${result.reachedAnte}</span>`;
@@ -565,7 +584,8 @@ function heroSection(result) {
           ${scoreChip(result)}
           <span class="chip plan">${esc(result.strategy && result.strategy.archetype ? result.strategy.label : 'flexible')}</span>
           <span class="chip">goal · ${esc(goalLabel.label)}</span>
-          ${result.startAnte > 1 ? `<span class="chip">branched from ante ${result.startAnte}</span>` : ''}
+          ${result.startAnte > 1 ? `<span class="chip">started at ante ${result.startAnte}</span>` : ''}
+          ${branchChip(result)}
         </div>
         <div class="verdict">${esc(result.verdict)}</div>
         <div class="sub mono">seed ${esc(result.seed)} · ${esc(result.config.deck)} · ${esc(result.config.stake)} · ${esc(goalLabel.blurb || '')}</div>
@@ -596,6 +616,7 @@ function statsSection(result) {
     ['Playouts', stats.rollouts.toLocaleString()],
     ['TT hits', stats.ttHits.toLocaleString()],
     ['Plan nodes', stats.planNodes.toLocaleString()],
+    ['Branch nodes', (stats.branchNodes || 0).toLocaleString()],
     ['Speed', `${stats.nodesPerSecond.toLocaleString()} n/s`],
     ['Time', `${stats.elapsedMs} ms`],
   ];
@@ -657,6 +678,29 @@ function routeSection(result) {
   return `<section class="card"><h3 class="section">Route · decision by decision<span class="line"></span></h3>
     <table><thead><tr><th>Ante</th><th>Move</th><th class="num">Eval</th><th class="num">Δ</th><th>Why</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="5" class="empty">no decisions in this line</td></tr>'}</tbody></table></section>`;
+}
+
+function branchesSection(result) {
+  const branches = result.branches || [];
+  if (!branches.length) return '';
+  const rows = branches.map((branch) => `<tr>
+      <td class="num">A${branch.ante}</td>
+      <td class="num ${cls(branch.eval)}">${fmtPawns(branch.eval)}</td>
+      <td class="muted">${esc(branch.baselineLine.join(' → ') || '—')}<div class="muted mono">${fmtPawns(branch.baseline)}</div></td>
+      <td class="muted">${esc(branch.alternativeLine.join(' → ') || '—')}<div class="muted mono">${fmtPawns(branch.alternative)}</div></td>
+      <td class="num ${cls(branch.gain)}">${fmtPawns(branch.gain)}</td>
+      <td class="num">${branch.nodes.toLocaleString()}</td>
+      <td>${branch.adopted ? '<span class="chip good">adopted</span>' : '<span class="chip">kept</span>'}</td>
+    </tr>`).join('');
+  const adopted = branches.filter((branch) => branch.adopted);
+  return `<section class="card">
+    <h3 class="section">Branch points · the position was re-searched, not trusted<span class="line"></span>
+      ${adopted.length ? `<span class="chip good">${adopted.length} continuation${adopted.length === 1 ? '' : 's'} replaced</span>` : ''}
+    </h3>
+    <p class="sub" style="margin:0 0 10px">At each of these antes the engine stopped trusting the line it had and searched the position again with a wider beam, then compared the two continuations. Like a chess engine sitting on the position instead of replaying one game.</p>
+    <table><thead><tr><th>Ante</th><th class="num">Position</th><th>Line it had</th><th>What re-search found</th><th class="num">Δ</th><th class="num">Nodes</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table>
+  </section>`;
 }
 
 function candidatesSection(result) {
@@ -740,7 +784,15 @@ function render() {
     host.appendChild(el('p', 'empty', 'Load the engine, pick a seed and run the search.'));
     return;
   }
-  const parts = [heroSection(result), statsSection(result), strategySection(result), routeSection(result), candidatesSection(result), sideSections(result)];
+  const parts = [
+    heroSection(result),
+    statsSection(result),
+    branchesSection(result),
+    strategySection(result),
+    routeSection(result),
+    candidatesSection(result),
+    sideSections(result),
+  ];
   for (const html of parts) {
     const node = el('section');
     node.style.display = 'contents';

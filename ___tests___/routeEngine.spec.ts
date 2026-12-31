@@ -3,6 +3,7 @@ import { think } from '../src/modules/routeEngine/engine';
 import { SeedWorld } from '../src/modules/routeEngine/world';
 import {
     blindScore,
+    round2,
     evaluate,
     formatScore,
     goalObjective,
@@ -26,6 +27,8 @@ const baseConfig = (overrides: Partial<EngineConfig> = {}): EngineConfig => ({
     timeBudgetMs: 4000,
     goal: 'survive',
     selectiveRoots: 2,
+    startAnte: 1,
+    branches: 2,
     ...overrides,
 });
 
@@ -201,6 +204,58 @@ describe('mid-run branching', () => {
     }, 60000);
 });
 
+describe('mid-route branching', () => {
+    const branchRun = (overrides: Partial<EngineConfig> = {}) =>
+        think(baseConfig({ seed: 'HOTEL66', maxAnte: 8, breadth: 6, rollouts: 5, timeBudgetMs: 6000, branches: 3, ...overrides }));
+
+    test('the route is re-evaluated at several positions, not one pass', () => {
+        const result = branchRun();
+        expect(result.branches.length).toBeGreaterThan(0);
+        expect(result.branches.length).toBeLessThanOrEqual(3);
+        for (const branch of result.branches) {
+            expect(branch.ante).toBeGreaterThan(1);
+            expect(branch.ante).toBeLessThan(result.config.maxAnte);
+            expect(branch.ply).toBeGreaterThan(0);
+            expect(Number.isFinite(branch.eval)).toBe(true);
+            expect(branch.baseline).toBeCloseTo(branch.baseline, 5);
+            expect(branch.gain).toBeCloseTo(round2(branch.alternative - branch.baseline), 1);
+            expect(branch.nodes).toBeGreaterThan(0);
+            expect(branch.plies).toBeGreaterThan(0);
+            expect(branch.baselineLine.length).toBeGreaterThan(0);
+            expect(branch.alternativeLine.length).toBeGreaterThan(0);
+            // a branch is only adopted when it actually improved the position
+            if (branch.adopted) expect(branch.gain).toBeGreaterThan(0);
+        }
+        expect(result.stats.branchNodes).toBeGreaterThan(0);
+    }, 60000);
+
+    test('an adopted branch really replaces the continuation', () => {
+        const result = branchRun();
+        const adopted = result.branches.filter(branch => branch.adopted);
+        for (const branch of adopted) {
+            const step = result.pv[branch.ply];
+            expect(step).toBeTruthy();
+            expect(step.label).toBe(branch.label);
+        }
+        // with three branch points at least the engine has to try
+        expect(result.branches.length).toBeGreaterThanOrEqual(2);
+    }, 60000);
+
+    test('branch points are deterministic and can be switched off', () => {
+        const a = branchRun();
+        const b = branchRun();
+        expect(a.branches.map(branch => [branch.ante, branch.adopted, branch.gain])).toEqual(
+            b.branches.map(branch => [branch.ante, branch.adopted, branch.gain])
+        );
+        expect(a.pv.map(step => step.label)).toEqual(b.pv.map(step => step.label));
+
+        const off = branchRun({ branches: 0 });
+        expect(off.branches).toHaveLength(0);
+        expect(off.stats.branchNodes).toBe(0);
+        expect(off.pv.length).toBeGreaterThan(0);
+    }, 90000);
+});
+
 describe('standalone page', () => {
     const pagePath = new URL('../public/engine/index.html', import.meta.url);
     const bundlePath = new URL('../public/engine/route-engine.web.mjs', import.meta.url);
@@ -209,14 +264,15 @@ describe('standalone page', () => {
         const { readFile } = await import('node:fs/promises');
         const html = await readFile(pagePath, 'utf8');
         expect(html.startsWith('<!doctype html>')).toBe(true);
-        for (const id of ['seed', 'deck', 'stake', 'from-ante', 'to-ante', 'goal-seg', 'effort-seg', 'run', 'drop', 'file']) {
+        for (const id of ['seed', 'deck', 'stake', 'from-ante', 'to-ante', 'branches', 'goal-seg', 'effort-seg', 'run', 'drop', 'file']) {
             expect(html).toContain(`id="${id}"`);
         }
         // drag and drop of the engine bundle is wired up
         expect(html).toContain("addEventListener('drop'");
         expect(html).toContain('route-engine.web.mjs');
-        // it reports the highest ante it reached
+        // it reports the highest ante it reached and the mid-route branch points
         expect(html).toContain('Highest ante reached');
+        expect(html).toContain('Branch points');
         // no build step needed for the page itself
         expect(html).not.toContain('<script src=');
     });

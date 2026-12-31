@@ -12,11 +12,11 @@ export type Effort = 'fast' | 'balanced' | 'deep';
 
 export const EFFORT_PRESETS: Record<
     Effort,
-    { breadth: number; rollouts: number; budget: number; selectiveRoots: number }
+    { breadth: number; rollouts: number; budget: number; selectiveRoots: number; branches: number }
 > = {
-    fast: { breadth: 4, rollouts: 3, budget: 1500, selectiveRoots: 2 },
-    balanced: { breadth: 6, rollouts: 5, budget: 4000, selectiveRoots: 3 },
-    deep: { breadth: 9, rollouts: 8, budget: 12000, selectiveRoots: 4 },
+    fast: { breadth: 4, rollouts: 3, budget: 1500, selectiveRoots: 2, branches: 2 },
+    balanced: { breadth: 6, rollouts: 5, budget: 4000, selectiveRoots: 3, branches: 3 },
+    deep: { breadth: 9, rollouts: 8, budget: 12000, selectiveRoots: 4, branches: 4 },
 };
 
 export interface CliOptions {
@@ -32,6 +32,8 @@ export interface CliOptions {
     selectiveRoots?: number;
     /** start the plan from this ante (branch mid-run) */
     startAnte: number;
+    /** how many mid-route positions get re-searched */
+    branches: number;
     json: boolean;
     help: boolean;
 }
@@ -47,6 +49,7 @@ export function parseArgs(argv: Array<string>): CliOptions {
         goal: 'survive',
         effort: 'balanced',
         startAnte: 1,
+        branches: -1,
         json: false,
         help: false,
     };
@@ -122,6 +125,10 @@ export function parseArgs(argv: Array<string>): CliOptions {
                 i++;
                 break;
             }
+            case '--branches':
+                options.branches = clampInt(Number(readValue(i, arg)), 0, 6, arg);
+                i++;
+                break;
             case '--json':
                 options.json = true;
                 break;
@@ -158,6 +165,7 @@ export function toConfig(options: CliOptions): EngineConfig {
         goal: options.goal,
         selectiveRoots: options.selectiveRoots ?? preset.selectiveRoots,
         startAnte: Math.min(options.startAnte, options.maxAnte),
+        branches: options.branches < 0 ? preset.branches : options.branches,
     };
 }
 
@@ -177,7 +185,8 @@ Options
       --breadth <n>      routes kept per ply
       --rollouts <n>     random playouts per candidate
       --selective <n>    promising openings to re-search deeper (0 disables)
-      --from <ante>      branch mid-run: simulate the opening, plan from this ante
+      --from <ante>      start the plan at this ante (opening simulated)
+      --branches <n>     mid-route positions to re-search (default 3, 0 disables)
       --json             print the raw result as JSON
   -h, --help             show this help
 
@@ -262,6 +271,20 @@ export function formatReport(result: EngineResult): string {
             ` ${pad(ante, 4)}${pad(step.label, 40)} ${pad(fmt(step.evalAfter), 7)} ${fmt(step.evalAfter - step.evalBefore)}`
         );
         lines.push(`      ${step.detail}`);
+    }
+
+    if (result.branches && result.branches.length) {
+        lines.push(rule);
+        lines.push('BRANCH POINTS · the position was re-searched, not just trusted');
+        for (const branch of result.branches) {
+            lines.push(
+                ` ${branch.adopted ? '*' : ' '} A${branch.ante}  eval ${fmt(branch.eval)} · line ${fmt(branch.baseline)} → re-search ${fmt(branch.alternative)}  ${branch.adopted ? 'ADOPTED' : ''} ${fmt(branch.gain)}`
+            );
+            lines.push(`      ${branch.note}`);
+            if (branch.baselineLine.length) lines.push(`      was: ${branch.baselineLine.join(' → ')}`);
+            if (branch.alternativeLine.length) lines.push(`      now: ${branch.alternativeLine.join(' → ')}`);
+            lines.push(`      ${branch.plies} plies · ${branch.nodes.toLocaleString()} nodes`);
+        }
     }
 
     if (result.promisingPaths.length) {

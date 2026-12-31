@@ -30,6 +30,12 @@ export interface EngineConfig {
      * you need when the run is already in progress.
      */
     startAnte: number;
+    /**
+     * How many positions along the chosen route get re-searched from scratch and
+     * compared against the continuation the main line took - the chess-engine
+     * habit of re-evaluating the position instead of trusting one line.
+     */
+    branches: number;
 }
 
 export interface OwnedJoker {
@@ -257,6 +263,8 @@ export interface EngineStats {
     selectiveNodes: number;
     /** nodes spent on the plan-biased search */
     planNodes: number;
+    /** nodes spent re-searching mid-route branch positions */
+    branchNodes: number;
 }
 
 export interface GoalMetrics {
@@ -275,6 +283,28 @@ export interface GoalMetrics {
     money: number;
     antesCleared: number;
     headline: string;
+}
+
+export interface BranchPoint {
+    /** ante the branch starts from */
+    ante: number;
+    /** how deep into the line the branch position sits */
+    ply: number;
+    /** positional evaluation of the branch position */
+    eval: number;
+    /** objective the original continuation reached from here */
+    baseline: number;
+    /** objective the re-searched continuation reaches */
+    alternative: number;
+    gain: number;
+    /** first move of the re-searched line */
+    label: string;
+    baselineLine: Array<string>;
+    alternativeLine: Array<string>;
+    plies: number;
+    nodes: number;
+    adopted: boolean;
+    note: string;
 }
 
 export interface PromisingPath {
@@ -336,6 +366,8 @@ export interface EngineResult {
     pv: Array<RouteStep>;
     rootMoves: Array<MoveAnalysis>;
     promisingPaths: Array<PromisingPath>;
+    /** mid-route re-searches: the position was re-evaluated, not just the line trusted */
+    branches: Array<BranchPoint>;
     /** the build plan the search settled on */
     strategy: StrategyPlan;
     goalMetrics: GoalMetrics;

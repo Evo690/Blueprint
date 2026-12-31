@@ -66,11 +66,35 @@ seed HOTEL66 · King build
 Once a plan exists the engine spends what is left of its clock following it: a plan-biased beam
 search chases the build deeper than the main line and is adopted when it wins.
 
-### Branching mid-run (from ante 5, 6, 7, ...)
+### Branch points (re-evaluating the route, not trusting one line)
 
-You usually need the engine when the run is already going. **Branch from ante** plays the opening
-with a short survival beam and hands that position to the search, so the plan starts at ante 5 (or
-6, 7, ...) instead of replaying the first four antes:
+A chess engine does not play one game start to finish: it stops, re-evaluates the position and picks
+a different continuation when the search disagrees. The route engine does the same. After the main
+search it walks the chosen route, and at several ante boundaries (spread across the run) it **throws
+the continuation away and searches the position again** - wider beam, fresh budget, plan bias on -
+then compares the two endings and splices in the better one:
+
+```
+BRANCH POINTS · the position was re-searched, not just trusted
+   A2  eval +2.65 · line -11.74 → re-search -11.74   0.00
+ * A5  eval +4.81 · line -11.74 → re-search +3.53  ADOPTED +15.27
+ * A7  eval +6.66 · line +3.53 → re-search +3.68  ADOPTED +0.15
+      was: Play Small Blind → Standard Pack: Death x4 Kings …
+      now: Skip Small Blind → Play Big Blind → Arcana Pack: Tarot …
+```
+
+Same seed, same ante 5 position: the first pass was heading for a dead run, the re-search from that
+position saved it. That is the whole point - the route is only kept if the position still likes it.
+
+`Branch points` on the page (and `--branches` in the CLI) sets how many positions get re-searched;
+`0` turns it off. The page shows them as a table with the line it had, what the re-search found, the
+gain in eval and how many nodes each check cost.
+
+### Starting mid-run (ante 5, 6, 7, …)
+
+You usually need the engine when the run is already going. **Start at ante** plays the opening with a
+short survival beam and hands that position to the search, so the plan starts at ante 5 (or 6, 7, …)
+instead of replaying the first four antes:
 
 ```
 seed HOTEL66 --from 6
@@ -80,7 +104,7 @@ result    CLEARED · reached ante 8 · highest ante 8 · 9 decisions
 
 The page (and the CLI, and the JSON) always reports the **highest ante reached**, so you can see at a
 glance how far the route actually got - shown as a big figure plus an ante ladder A1..A8 with the
-branch point marked.
+starting point marked.
 
 ### Selective deepening
 

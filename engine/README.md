@@ -10,7 +10,23 @@ npm run engine -- --seed 2K9H9HN --goal size --ante 6
 npm run engine -- --seed AAAAAAAA --json > route.json
 ```
 
-## Branching mid-run
+## Branch points (re-evaluating the route)
+
+The engine does not hand back one line and call it done. At several ante boundaries along the route
+it re-searches the position (wider beam, plan bias, fresh slice of the clock), compares the new
+continuation with the one the main search had, and splices in the better one:
+
+```
+BRANCH POINTS · the position was re-searched, not just trusted
+   A2  eval +2.65 · line -11.74 → re-search -11.74   0.00
+ * A5  eval +4.81 · line -11.74 → re-search +3.53  ADOPTED +15.27
+ * A7  eval +6.66 · line +3.53 → re-search +3.68  ADOPTED +0.15
+```
+
+`--branches <n>` sets how many positions are re-searched (default per effort: 2/3/4, `0` disables).
+Only a continuation that reaches at least as deep as the line it replaces can be adopted.
+
+## Starting mid-run
 
 Plan only the rest of the run instead of replaying the opening - useful when you are already at ante
 5, 6 or 7:
@@ -19,7 +35,8 @@ Plan only the rest of the run instead of replaying the opening - useful when you
 npm run engine -- --seed HOTEL66 --from 6 --goal score
 ```
 
-The opening is played out by a short survival beam, then the search branches from that position. The
+The opening is played out by a short survival beam, then the search starts planning from that
+position. (Branch *points* - re-searching positions along the route - are on by default; see above.) The
 report always prints both the ante the plan ended on and the highest ante any line reached.
 
 ## Browser bundle
@@ -55,7 +72,8 @@ node engine/dist/route-engine.mjs --seed BLUEPRINT --goal score --effort fast
 | `--breadth` | effort | routes kept per ply |
 | `--rollouts` | effort | random playouts per candidate move |
 | `--selective` | effort | promising openings to re-search deeper (`0` disables) |
-| `--from <ante>` | `1` | branch mid-run: model the opening, plan from this ante |
+| `--from <ante>` | `1` | start the plan at this ante (opening played out first) |
+| `--branches <n>` | effort | mid-route positions re-searched (2/3/4, `0` disables) |
 | `--json` | off | raw `EngineResult` as JSON |
 | `-h`, `--help` | - | usage |
 
