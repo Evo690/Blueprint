@@ -1,0 +1,782 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+    Badge,
+    Box,
+    Button,
+    CopyButton,
+    Divider,
+    Group,
+    Loader,
+    Paper,
+    Progress,
+    ScrollArea,
+    SegmentedControl,
+    Select,
+    SimpleGrid,
+    Stack,
+    Table,
+    Text,
+    TextInput,
+    ThemeIcon,
+    Title,
+    Tooltip,
+} from '@mantine/core';
+import {
+    IconBolt,
+    IconChartLine,
+    IconChevronDown,
+    IconChevronRight,
+    IconCrown,
+    IconDice5,
+    IconPlayerPlayFilled,
+    IconRoute,
+    IconTerminal2,
+} from '@tabler/icons-react';
+import { normalizeSeed } from '../../../modules/routeEngine/rng';
+import { useCardStore } from '../../../modules/state/store.ts';
+import classes from './RouteEngine.module.css';
+import type {
+    EngineConfig,
+    EngineProgress,
+    EngineResult,
+    MoveAnalysis,
+    RouteStep,
+} from '../../../modules/routeEngine/types';
+
+type Effort = 'fast' | 'balanced' | 'deep';
+
+const EFFORT: Record<Effort, { label: string; breadth: number; rollouts: number; budget: number; blurb: string }> = {
+    fast: { label: 'Fast', breadth: 4, rollouts: 3, budget: 1200, blurb: '4 lanes · 3 playouts' },
+    balanced: { label: 'Balanced', breadth: 6, rollouts: 5, budget: 2600, blurb: '6 lanes · 5 playouts' },
+    deep: { label: 'Deep', breadth: 9, rollouts: 8, budget: 6500, blurb: '9 lanes · 8 playouts' },
+};
+
+const DECKS = [
+    'Red Deck',
+    'Blue Deck',
+    'Yellow Deck',
+    'Green Deck',
+    'Black Deck',
+    'Magic Deck',
+    'Nebula Deck',
+    'Ghost Deck',
+    'Abandoned Deck',
+    'Checkered Deck',
+    'Zodiac Deck',
+    'Painted Deck',
+    'Anaglyph Deck',
+    'Plasma Deck',
+    'Erratic Deck',
+];
+
+const STAKES = [
+    'White Stake',
+    'Red Stake',
+    'Green Stake',
+    'Black Stake',
+    'Blue Stake',
+    'Purple Stake',
+    'Orange Stake',
+    'Gold Stake',
+];
+
+const BLIND_LABEL = ['Small Blind', 'Big Blind', 'Boss Blind'];
+
+const fmtScore = (value: number): string => `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
+
+const scoreColor = (value: number): string => {
+    if (value >= 2) return 'teal';
+    if (value >= 0.5) return 'lime';
+    if (value >= -1) return 'yellow';
+    return 'red';
+};
+
+function randomSeed(): string {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    let out = '';
+    for (let i = 0; i < 8; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    return out;
+}
+
+function EvalBar({ score }: { score: number }) {
+    const clamped = Math.max(-8, Math.min(8, score));
+    const position = ((clamped + 8) / 16) * 100;
+    return (
+        <div className={classes.evalBar}>
+            <div className={classes.evalCenter} />
+            <div
+                className={classes.evalFill}
+                style={{
+                    left: score >= 0 ? '50%' : `${position}%`,
+                    width: `${Math.abs(position - 50)}%`,
+                    background:
+                        score >= 0
+                            ? 'linear-gradient(90deg, rgba(32,201,151,0.25), rgba(32,201,151,0.85))'
+                            : 'linear-gradient(90deg, rgba(255,107,107,0.85), rgba(255,107,107,0.25))',
+                }}
+            />
+            <div className={classes.evalMarker} style={{ left: `${position}%` }} />
+        </div>
+    );
+}
+
+function EvalChart({ points }: { points: Array<{ ply: number; eval: number }> }) {
+    if (points.length < 2) return null;
+    const width = 100;
+    const height = 42;
+    const min = -6;
+    const max = 6;
+    const x = (index: number) => (index / (points.length - 1)) * width;
+    const y = (value: number) => height - ((Math.max(min, Math.min(max, value)) - min) / (max - min)) * height;
+    const line = points.map((point, index) => `${index === 0 ? 'M' : 'L'}${x(index).toFixed(2)},${y(point.eval).toFixed(2)}`).join(' ');
+    const area = `${line} L${width},${height} L0,${height} Z`;
+    const last = points[points.length - 1].eval;
+    return (
+        <svg className={classes.chart} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="engine evaluation over the route">
+            <line x1={0} x2={width} y1={y(0)} y2={y(0)} className={classes.chartZero} />
+            <path d={area} className={classes.chartArea} />
+            <path d={line} className={classes.chartLine} />
+            <circle cx={x(points.length - 1)} cy={y(last)} r={1.6} className={classes.chartDot} />
+        </svg>
+    );
+}
+
+function MoveTable({ moves, title }: { moves: Array<MoveAnalysis>; title: string }) {
+    if (!moves.length) return null;
+    return (
+        <Stack gap={6}>
+            <Text fz="xs" fw={700} c="dimmed" tt="uppercase" style={{ letterSpacing: '0.08em' }}>
+                {title}
+            </Text>
+            <Table highlightOnHover withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
+                <Table.Thead>
+                    <Table.Tr>
+                        <Table.Th style={{ width: 28 }}>#</Table.Th>
+                        <Table.Th>Move</Table.Th>
+                        <Table.Th ta="right" style={{ width: 70 }}>Eval</Table.Th>
+                        <Table.Th ta="right" style={{ width: 66 }}>Δ</Table.Th>
+                        <Table.Th ta="right" style={{ width: 78 }}>Win</Table.Th>
+                    </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                    {moves.map((move, index) => (
+                        <Table.Tr key={`${move.key}-${index}`} className={move.best ? classes.bestRow : undefined}>
+                            <Table.Td>
+                                <Text fz="xs" c="dimmed">
+                                    {index + 1}
+                                </Text>
+                            </Table.Td>
+                            <Table.Td>
+                                <Text fz="sm" fw={move.best ? 700 : 500} lineClamp={1}>
+                                    {move.label}
+                                </Text>
+                                <Text fz="xs" c="dimmed" lineClamp={1}>
+                                    {move.detail}
+                                </Text>
+                            </Table.Td>
+                            <Table.Td ta="right">
+                                <Text fz="sm" ff="monospace" c={scoreColor(move.score)} fw={600}>
+                                    {fmtScore(move.score)}
+                                </Text>
+                            </Table.Td>
+                            <Table.Td ta="right">
+                                <Text fz="xs" ff="monospace" c="dimmed">
+                                    {move.best ? '—' : fmtScore(move.delta)}
+                                </Text>
+                            </Table.Td>
+                            <Table.Td ta="right">
+                                <Text fz="xs" ff="monospace" c="dimmed">
+                                    {(move.winRate * 100).toFixed(0)}%
+                                </Text>
+                            </Table.Td>
+                        </Table.Tr>
+                    ))}
+                </Table.Tbody>
+            </Table>
+        </Stack>
+    );
+}
+
+function AnteGroup({
+    ante,
+    steps,
+    boss,
+    opened,
+    onToggle,
+}: {
+    ante: number;
+    steps: Array<RouteStep>;
+    boss: string;
+    opened: string | null;
+    onToggle: (key: string | null) => void;
+}) {
+    const score = steps[steps.length - 1].evalAfter;
+    const last = steps[steps.length - 1];
+    return (
+        <Paper className={classes.anteCard} radius="md">
+            <Group justify="space-between" wrap="nowrap" className={classes.anteHeader}>
+                <Group gap="xs" wrap="nowrap">
+                    <ThemeIcon size="md" radius="sm" variant="light" color="teal">
+                        <IconCrown size={16} />
+                    </ThemeIcon>
+                    <Box>
+                        <Text fw={800} fz="sm">
+                            Ante {ante}
+                        </Text>
+                        <Text fz="xs" c="dimmed">
+                            {boss}
+                        </Text>
+                    </Box>
+                </Group>
+                <Group gap="xs" wrap="nowrap">
+                    <Tooltip label="Strength vs the next blind target">
+                        <Badge variant="light" color="gray" size="sm" ff="monospace">
+                            {last.strength.toFixed(1)} / {last.requirement.toFixed(1)}
+                        </Badge>
+                    </Tooltip>
+                    <Text fz="sm" ff="monospace" fw={700} c={scoreColor(score)}>
+                        {fmtScore(score)}
+                    </Text>
+                </Group>
+            </Group>
+
+            <Stack gap={0} mt={4}>
+                {steps.map(step => {
+                    const key = `${ante}-${step.ply}`;
+                    const isOpen = opened === key;
+                    return (
+                        <div key={key} className={classes.stepWrap}>
+                            <button
+                                type="button"
+                                className={`${classes.stepRow} ${isOpen ? classes.stepRowOpen : ''}`}
+                                onClick={() => onToggle(isOpen ? null : key)}
+                            >
+                                <Text className={classes.stepIndex}>{String(step.ply).padStart(2, '0')}</Text>
+                                <Box className={classes.stepBody}>
+                                    <Group gap={6} wrap="nowrap">
+                                        <Badge size="xs" variant="default" className={classes.blindBadge}>
+                                            {BLIND_LABEL[step.blind]}
+                                        </Badge>
+                                        <Text fz="sm" fw={600} lineClamp={1}>
+                                            {step.label}
+                                        </Text>
+                                    </Group>
+                                    <Text fz="xs" c="dimmed" lineClamp={1}>
+                                        {step.detail} · ${step.money} in pocket
+                                    </Text>
+                                </Box>
+                                <Group gap={8} wrap="nowrap" className={classes.stepScore}>
+                                    <Text fz="sm" ff="monospace" fw={700} c={scoreColor(step.evalAfter)}>
+                                        {fmtScore(step.evalAfter)}
+                                    </Text>
+                                    {isOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                                </Group>
+                            </button>
+                            {isOpen && (
+                                <div className={classes.stepDetail}>
+                                    <Text fz="xs" c="dimmed" className={classes.note}>
+                                        {step.note}
+                                    </Text>
+                                    <MoveTable
+                                        moves={step.alternatives.slice(0, 5)}
+                                        title={`What the engine considered at ply ${step.ply}`}
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </Stack>
+        </Paper>
+    );
+}
+
+function StatsStrip({ result, progress }: { result: EngineResult | null; progress: EngineProgress | null }) {
+    const stats = result?.stats;
+    const items = [
+        { label: 'Depth', value: stats ? `${stats.plies} plies` : progress ? `${progress.plies} plies` : '—' },
+        { label: 'Nodes', value: (stats?.nodes ?? progress?.nodes ?? 0).toLocaleString() },
+        { label: 'Playouts', value: (stats?.rollouts ?? progress?.rollouts ?? 0).toLocaleString() },
+        { label: 'Nodes/s', value: (stats?.nodesPerSecond ?? progress?.nodesPerSecond ?? 0).toLocaleString() },
+        { label: 'TT hits', value: (stats?.ttHits ?? 0).toLocaleString() },
+        { label: 'Time', value: `${stats?.elapsedMs ?? progress?.elapsedMs ?? 0} ms` },
+    ];
+    return (
+        <div className={classes.statsStrip}>
+            {items.map(item => (
+                <div key={item.label} className={classes.statCell}>
+                    <Text fz={10} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.08em' }}>
+                        {item.label}
+                    </Text>
+                    <Text fz="sm" ff="monospace" fw={600}>
+                        {item.value}
+                    </Text>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+export function RouteEngine() {
+    const storeSeed = useCardStore(state => state.immolateState.seed);
+    const [seed, setSeed] = useState(() => normalizeSeed(storeSeed || '') || 'BLUEPRINT');
+    const [deck, setDeck] = useState('Red Deck');
+    const [stake, setStake] = useState('White Stake');
+    const [maxAnte, setMaxAnte] = useState<number | string>(8);
+    const [effort, setEffort] = useState<Effort>('balanced');
+    const [result, setResult] = useState<EngineResult | null>(null);
+    const [progress, setProgress] = useState<EngineProgress | null>(null);
+    const [status, setStatus] = useState<'idle' | 'thinking' | 'done' | 'error'>('idle');
+    const [error, setError] = useState<string | null>(null);
+    const [opened, setOpened] = useState<string | null>(null);
+    const workerRef = useRef<Worker | null>(null);
+    const autoRan = useRef(false);
+
+    const run = useCallback(
+        (nextSeed?: string) => {
+            const resolvedSeed = normalizeSeed(nextSeed ?? seed) || 'BLUEPRINT';
+            const anteCount = Math.min(12, Math.max(2, Number(maxAnte) || 8));
+            const preset = EFFORT[effort];
+            const config: EngineConfig = {
+                seed: resolvedSeed,
+                deck,
+                stake,
+                maxAnte: anteCount,
+                breadth: preset.breadth,
+                rollouts: preset.rollouts,
+                timeBudgetMs: preset.budget,
+            };
+            setSeed(resolvedSeed);
+            setError(null);
+            setResult(null);
+            setProgress(null);
+            setOpened(null);
+            setStatus('thinking');
+
+            workerRef.current?.terminate();
+            const worker = new Worker(new URL('../../../modules/routeEngine/worker.ts', import.meta.url), {
+                type: 'module',
+            });
+            workerRef.current = worker;
+            worker.onmessage = (event: MessageEvent<{ type: string; result?: EngineResult; progress?: EngineProgress; message?: string }>) => {
+                if (workerRef.current !== worker) return;
+                if (event.data.type === 'progress' && event.data.progress) {
+                    setProgress(event.data.progress);
+                } else if (event.data.type === 'result' && event.data.result) {
+                    setResult(event.data.result);
+                    setProgress(null);
+                    setStatus('done');
+                    worker.terminate();
+                } else if (event.data.type === 'error') {
+                    setError(event.data.message ?? 'The engine crashed.');
+                    setStatus('error');
+                    worker.terminate();
+                }
+            };
+            worker.onerror = event => {
+                if (workerRef.current !== worker) return;
+                setError(event.message || 'The engine crashed.');
+                setStatus('error');
+            };
+            worker.postMessage({ config });
+        },
+        [seed, deck, stake, maxAnte, effort]
+    );
+
+    useEffect(() => {
+        if (autoRan.current) return;
+        autoRan.current = true;
+        run();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useEffect(() => () => workerRef.current?.terminate(), []);
+
+    const grouped = useMemo(() => {
+        if (!result) return [] as Array<{ ante: number; boss: string; steps: Array<RouteStep> }>;
+        const groups: Array<{ ante: number; boss: string; steps: Array<RouteStep> }> = [];
+        for (const step of result.pv) {
+            const existing = groups.find(group => group.ante === step.ante);
+            if (existing) existing.steps.push(step);
+            else {
+                groups.push({
+                    ante: step.ante,
+                    boss: result.anteSummaries.find(ante => ante.ante === step.ante)?.boss ?? 'Blind',
+                    steps: [step],
+                });
+            }
+        }
+        return groups;
+    }, [result]);
+
+    const thinking = status === 'thinking';
+    const score = result?.scorePawns ?? progress?.score ?? 0;
+    const logs = result?.logs ?? progress?.logs ?? [];
+
+    const outcomeBadge = (() => {
+        if (!result) return null;
+        if (result.outcome === 'cleared') {
+            return (
+                <Badge color="teal" variant="light" size="lg">
+                    Cleared ante {result.config.maxAnte}
+                </Badge>
+            );
+        }
+        if (result.outcome === 'died') {
+            return (
+                <Badge color="red" variant="light" size="lg">
+                    Run ended · ante {result.reachedAnte}
+                </Badge>
+            );
+        }
+        return (
+            <Badge color="yellow" variant="light" size="lg">
+                No surviving line past ante {result.collapsedAtAnte ?? result.reachedAnte}
+            </Badge>
+        );
+    })();
+
+    return (
+        <Stack gap="lg" className={classes.root}>
+            <Paper className={classes.hero} radius="md">
+                <Group justify="space-between" align="flex-start" wrap="nowrap">
+                    <Group gap="sm" wrap="nowrap" align="flex-start">
+                        <ThemeIcon size={44} radius="md" variant="light" color="teal">
+                            <IconRoute size={26} />
+                        </ThemeIcon>
+                        <Box>
+                            <Title order={2} className={classes.title}>
+                                Route Engine
+                            </Title>
+                            <Text fz="sm" c="dimmed" maw={620}>
+                                Type a seed. The engine rolls a deterministic route space, plays random lines through it and
+                                scores every path in centipawns — eval bar, principal variation, candidate moves and all.
+                            </Text>
+                        </Box>
+                    </Group>
+                    <Badge variant="outline" color="gray" visibleFrom="sm">
+                        deterministic
+                    </Badge>
+                </Group>
+
+                <Divider my="md" />
+
+                <SimpleGrid cols={{ base: 1, sm: 2, lg: 5 }} spacing="sm">
+                    <TextInput
+                        label="Seed"
+                        placeholder="BLUEPRINT"
+                        value={seed}
+                        onChange={event => setSeed(normalizeSeed(event.currentTarget.value).slice(0, 20))}
+                        onKeyDown={event => {
+                            if (event.key === 'Enter') run();
+                        }}
+                        leftSection={<IconDice5 size={16} />}
+                        styles={{ input: { fontFamily: 'monospace', letterSpacing: '0.08em' } }}
+                    />
+                    <Select label="Deck" data={DECKS} value={deck} onChange={value => value && setDeck(value)} allowDeselect={false} />
+                    <Select label="Stake" data={STAKES} value={stake} onChange={value => value && setStake(value)} allowDeselect={false} />
+                    <Select
+                        label="Antes to plan"
+                        data={['3', '4', '5', '6', '7', '8', '9', '10', '11', '12']}
+                        value={String(maxAnte)}
+                        onChange={value => value && setMaxAnte(Number(value))}
+                        allowDeselect={false}
+                    />
+                    <Box>
+                        <Text fz="sm" fw={500} mb={4}>
+                            Search effort
+                        </Text>
+                        <SegmentedControl
+                            fullWidth
+                            value={effort}
+                            onChange={value => setEffort(value as Effort)}
+                            data={[
+                                { value: 'fast', label: EFFORT.fast.label },
+                                { value: 'balanced', label: EFFORT.balanced.label },
+                                { value: 'deep', label: EFFORT.deep.label },
+                            ]}
+                        />
+                    </Box>
+                </SimpleGrid>
+
+                <Group mt="md" gap="sm">
+                    <Button
+                        leftSection={thinking ? <Loader size={16} color="white" /> : <IconPlayerPlayFilled size={16} />}
+                        color="teal"
+                        onClick={() => run()}
+                        loading={false}
+                    >
+                        {thinking ? 'Thinking…' : 'Find best route'}
+                    </Button>
+                    <Button
+                        variant="default"
+                        leftSection={<IconDice5 size={16} />}
+                        onClick={() => {
+                            const next = randomSeed();
+                            setSeed(next);
+                            run(next);
+                        }}
+                    >
+                        Random seed
+                    </Button>
+                    <Text fz="xs" c="dimmed">
+                        {EFFORT[effort].blurb}
+                    </Text>
+                </Group>
+            </Paper>
+
+            {error && (
+                <Paper className={classes.errorCard} radius="md">
+                    <Text fz="sm" c="red">
+                        {error}
+                    </Text>
+                </Paper>
+            )}
+
+            {!result && thinking && (
+                <Paper className={classes.panel} radius="md">
+                    <Group gap="sm">
+                        <Loader size="sm" color="teal" />
+                        <Text fz="sm" fw={600}>
+                            Pondering…
+                        </Text>
+                        <Text fz="xs" c="dimmed">
+                            depth {progress?.depth ?? 0} · {progress?.nodes ?? 0} nodes · {progress?.rollouts ?? 0} playouts
+                        </Text>
+                    </Group>
+                    <Progress
+                        mt="sm"
+                        value={progress ? Math.min(96, (progress.depth / (Number(maxAnte) * 3)) * 100) : 4}
+                        color="teal"
+                        striped
+                        animated
+                        size="sm"
+                    />
+                    <Box mt="sm" className={classes.logBox}>
+                        {logs.slice(-8).map((line, index) => (
+                            <Text key={index} fz="xs" ff="monospace" c="dimmed">
+                                {line}
+                            </Text>
+                        ))}
+                    </Box>
+                </Paper>
+            )}
+
+            {result && (
+                <>
+                    <div className={classes.mainGrid}>
+                        <Paper className={classes.evalCard} radius="md">
+                            <Group justify="space-between" align="flex-start" wrap="nowrap">
+                                <Box>
+                                    <Text fz={11} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.1em' }}>
+                                        Engine eval
+                                    </Text>
+                                    <Group gap="xs" align="baseline">
+                                        <Text className={classes.scoreBig} c={scoreColor(score)}>
+                                            {fmtScore(score)}
+                                        </Text>
+                                        <Text fz="xs" c="dimmed">
+                                            {result.scoreCentipawns > 0 ? '+' : ''}
+                                            {result.scoreCentipawns} cp
+                                        </Text>
+                                    </Group>
+                                    <Text fz="sm" c="dimmed" maw={420}>
+                                        {result.verdict}
+                                    </Text>
+                                </Box>
+                                <Stack gap={6} align="flex-end">
+                                    {outcomeBadge}
+                                    <Badge variant="light" color={scoreColor(score)}>
+                                        {(result.winRate * 100).toFixed(0)}% win
+                                    </Badge>
+                                    <Text fz="xs" c="dimmed" ff="monospace">
+                                        seed #{result.seedHash}
+                                    </Text>
+                                </Stack>
+                            </Group>
+
+                            <EvalBar score={score} />
+
+                            <StatsStrip result={result} progress={progress} />
+                        </Paper>
+
+                        <Paper className={classes.panel} radius="md">
+                            <Group justify="space-between" mb={6}>
+                                <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                    Eval curve
+                                </Text>
+                                <Text fz="xs" c="dimmed">
+                                    {result.pv.length} decisions
+                                </Text>
+                            </Group>
+                            <EvalChart points={result.evalHistory} />
+                            <Divider my="sm" />
+                            <Text fz="xs" fw={700} tt="uppercase" c="dimmed" mb={6} style={{ letterSpacing: '0.08em' }}>
+                                Eval terms
+                            </Text>
+                            <div className={classes.termsGrid}>
+                                {[
+                                    { label: 'Survival', value: result.breakdown.margin },
+                                    { label: 'Economy', value: result.breakdown.economy },
+                                    { label: 'Synergy', value: result.breakdown.synergy },
+                                    { label: 'Lives', value: result.breakdown.consistency },
+                                    { label: 'Pressure', value: result.breakdown.risk },
+                                    { label: 'Position', value: result.breakdown.position },
+                                ].map(term => (
+                                    <div key={term.label} className={classes.term}>
+                                        <Text fz={10} c="dimmed" tt="uppercase" fw={700}>
+                                            {term.label}
+                                        </Text>
+                                        <Text fz="sm" ff="monospace" fw={700} c={scoreColor(term.value * 2)}>
+                                            {fmtScore(term.value)}
+                                        </Text>
+                                    </div>
+                                ))}
+                            </div>
+                        </Paper>
+                    </div>
+
+                    <div className={classes.lowerGrid}>
+                        <Stack gap="md">
+                            <Group justify="space-between">
+                                <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                    Principal variation
+                                </Text>
+                                <Group gap="sm">
+                                    <Text fz="xs" c="dimmed" visibleFrom="sm">
+                                        click any step to see what else it considered
+                                    </Text>
+                                    <CopyButton
+                                        value={result.pv
+                                            .map(
+                                                (step, index) =>
+                                                    `${index + 1}. Ante ${step.ante} · ${BLIND_LABEL[step.blind]} · ${step.label} (${fmtScore(step.evalAfter)})`
+                                            )
+                                            .join('\n')}
+                                    >
+                                        {({ copied, copy }) => (
+                                            <Button size="compact-xs" variant="subtle" color="teal" onClick={copy}>
+                                                {copied ? 'Copied route' : 'Copy route'}
+                                            </Button>
+                                        )}
+                                    </CopyButton>
+                                </Group>
+                            </Group>
+                            {grouped.map(group => (
+                                <AnteGroup
+                                    key={group.ante}
+                                    ante={group.ante}
+                                    steps={group.steps}
+                                    boss={group.boss}
+                                    opened={opened}
+                                    onToggle={setOpened}
+                                />
+                            ))}
+                        </Stack>
+
+                        <Stack gap="md">
+                            <Paper className={classes.panel} radius="md">
+                                <Group gap={6} mb={8}>
+                                    <IconBolt size={16} color="var(--mantine-color-teal-4)" />
+                                    <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                        Opening move analysis
+                                    </Text>
+                                </Group>
+                                <MoveTable moves={result.rootMoves.slice(0, 6)} title="Root candidates" />
+                            </Paper>
+
+                            <Paper className={classes.panel} radius="md">
+                                <Group gap={6} mb={8}>
+                                    <IconChartLine size={16} color="var(--mantine-color-teal-4)" />
+                                    <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                        Route at a glance
+                                    </Text>
+                                </Group>
+                                <Stack gap={6}>
+                                    {result.anteSummaries.map(summary => {
+                                        const ratio = summary.requirement > 0 ? summary.strength / summary.requirement : 0;
+                                        return (
+                                            <div key={summary.ante}>
+                                                <Group justify="space-between" gap="xs">
+                                                    <Text fz="xs" fw={600}>
+                                                        Ante {summary.ante}
+                                                    </Text>
+                                                    <Text fz="xs" ff="monospace" c="dimmed">
+                                                        {summary.strength.toFixed(0)} / {summary.requirement.toFixed(0)}
+                                                    </Text>
+                                                </Group>
+                                                <Progress
+                                                    value={Math.min(100, ratio * 100)}
+                                                    color={ratio >= 1.05 ? 'teal' : ratio >= 0.95 ? 'yellow' : 'red'}
+                                                    size={6}
+                                                    radius="xl"
+                                                    mt={2}
+                                                />
+                                            </div>
+                                        );
+                                    })}
+                                </Stack>
+                            </Paper>
+
+                            <Paper className={classes.panel} radius="md">
+                                <Group gap={6} mb={8}>
+                                    <IconDice5 size={16} color="var(--mantine-color-teal-4)" />
+                                    <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                        Random playouts
+                                    </Text>
+                                </Group>
+                                <Stack gap={8}>
+                                    {result.randomLines.map((line, index) => (
+                                        <div key={index} className={classes.playoutRow}>
+                                            <Text
+                                                fz="xs"
+                                                ff="monospace"
+                                                fw={700}
+                                                c={scoreColor(line.score)}
+                                                className={classes.playoutScore}
+                                            >
+                                                {fmtScore(line.score)}
+                                            </Text>
+                                            <Text fz="xs" c="dimmed" lineClamp={2}>
+                                                {line.path.join(' → ')}
+                                            </Text>
+                                        </div>
+                                    ))}
+                                </Stack>
+                                <Text fz={10} c="dimmed" mt="xs">
+                                    Six uniform-random lines from the opening position, before pruning.
+                                </Text>
+                            </Paper>
+
+                            <Paper className={classes.panel} radius="md">
+                                <Group gap={6} mb={8}>
+                                    <IconTerminal2 size={16} color="var(--mantine-color-teal-4)" />
+                                    <Text fz="xs" fw={700} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.08em' }}>
+                                        Engine log
+                                    </Text>
+                                </Group>
+                                <ScrollArea h={210} type="auto">
+                                    <Box className={classes.logBox}>
+                                        {logs.map((line, index) => (
+                                            <Text key={index} fz="xs" ff="monospace" c="dimmed" className={classes.logLine}>
+                                                {line}
+                                            </Text>
+                                        ))}
+                                    </Box>
+                                </ScrollArea>
+                            </Paper>
+                        </Stack>
+                    </div>
+
+                    <Text fz={11} c="dimmed" ta="center" px="md">
+                        Scores are in pawns (1.00 = 100 centipawns), positive means the route is winning. The route space is a
+                        deterministic simulation built from the seed, covering shops, packs, tags and bosses — it is a
+                        planning model, not a dump of your save file.
+                    </Text>
+                </>
+            )}
+        </Stack>
+    );
+}
+
+export default RouteEngine;

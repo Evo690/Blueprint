@@ -22,6 +22,7 @@ import {
     IconLayout,
     IconListSearch,
     IconPlayCard,
+    IconRoute,
 } from "@tabler/icons-react";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useCardStore } from "../../../modules/state/store.ts";
@@ -89,6 +90,7 @@ export default function NavBar() {
                 <SegmentedControl
                     id="view-mode"
                     fullWidth
+                    size="xs"
                     value={viewMode}
                     onChange={(value: string) => setViewMode(value)}
                     data={[
@@ -96,7 +98,7 @@ export default function NavBar() {
                             value: 'blueprint',
                             label: (
                                 <Group gap="xs">
-                                    <IconLayout size={16} />
+                                    <IconLayout size={14} />
                                     <Text>Blueprint</Text>
                                 </Group>
                             )
@@ -105,7 +107,7 @@ export default function NavBar() {
                             value: 'simple',
                             label: (
                                 <Group gap="xs">
-                                    <IconListSearch size={16} />
+                                    <IconListSearch size={14} />
                                     <Text>Efficiency</Text>
                                 </Group>
                             )
@@ -114,8 +116,17 @@ export default function NavBar() {
                             value: 'text',
                             label: (
                                 <Group gap="xs">
-                                    <IconFileText size={16} />
+                                    <IconFileText size={14} />
                                     <Text>Text</Text>
+                                </Group>
+                            )
+                        },
+                        {
+                            value: 'engine',
+                            label: (
+                                <Group gap="xs">
+                                    <IconRoute size={14} />
+                                    <Text>Engine</Text>
                                 </Group>
                             )
                         }

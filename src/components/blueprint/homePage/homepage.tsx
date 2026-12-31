@@ -3,12 +3,14 @@ import {
     IconGauge,
     IconList,
     IconMessage2,
+    IconRoute,
     IconShoppingCart,
     IconUser
 } from '@tabler/icons-react';
-import {Container, Paper, SimpleGrid, Space, Stack, Text, ThemeIcon, Title} from '@mantine/core';
+import {Button, Container, Paper, SimpleGrid, Space, Stack, Text, ThemeIcon, Title} from '@mantine/core';
 import React from "react";
 import {QuickAnalyze} from "../../SeedInputAutoComplete.tsx";
+import {useCardStore} from "../../../modules/state/store.ts";
 import classes from './Homepage.module.css';
 import HeroClasses from "./Hero.module.css"
 import type {
@@ -79,6 +81,7 @@ export function Feature({icon: Icon, title, description}: FeatureProps) {
 }
 
 function HeroText() {
+    const setViewMode = useCardStore(state => state.setViewMode);
     return (
         <Container fluid mb={'xl'}>
             <div className={HeroClasses.inner}>
@@ -101,6 +104,14 @@ function HeroText() {
                 <div className={HeroClasses.controls}>
                     <Stack gap={'sm'}>
                         <QuickAnalyze/>
+                        <Button
+                            variant="light"
+                            color="teal"
+                            leftSection={<IconRoute size={18} />}
+                            onClick={() => setViewMode('engine')}
+                        >
+                            Try the Route Engine
+                        </Button>
                         <Text ta={'right'} fz={'sm'} c={'dimmed'}>
                             Want to search for seeds instead ?
                             Try {" "}
