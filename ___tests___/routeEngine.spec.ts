@@ -204,6 +204,32 @@ describe('mid-run branching', () => {
     }, 60000);
 });
 
+describe('finishing the run', () => {
+    test('a route always reaches the end of the run, even on a tiny clock', () => {
+        for (const budget of [250, 400, 800]) {
+            for (const seed of ['BLUEPRINT', 'HOTEL66']) {
+                const result = think(
+                    baseConfig({ seed, maxAnte: 8, breadth: 4, rollouts: 3, timeBudgetMs: budget, branches: 2, selectiveRoots: 2 })
+                );
+                // never "unfinished while still alive": a truncated search is not a plan
+                expect(result.outcome).not.toBe('unfinished');
+                expect(result.finalState.dead || result.finalState.completed).toBe(true);
+                expect(result.pv.length).toBeGreaterThanOrEqual(21);
+                expect(result.reachedAnte).toBeGreaterThanOrEqual(7);
+                expect(result.highestAnte).toBe(result.config.maxAnte);
+            }
+        }
+    }, 60000);
+
+    test('the completion pass keeps a clear run clear', () => {
+        const result = think(baseConfig({ seed: 'BLUEPRINT', maxAnte: 8, breadth: 6, rollouts: 5, timeBudgetMs: 3000 }));
+        expect(result.outcome).toBe('cleared');
+        expect(result.finalState.completed).toBe(true);
+        expect(result.pv).toHaveLength(24);
+        expect(result.goalMetrics.antesCleared).toBe(8);
+    }, 30000);
+});
+
 describe('mid-route branching', () => {
     const branchRun = (overrides: Partial<EngineConfig> = {}) =>
         think(baseConfig({ seed: 'HOTEL66', maxAnte: 8, breadth: 6, rollouts: 5, timeBudgetMs: 6000, branches: 3, ...overrides }));

@@ -10,6 +10,12 @@ npm run engine -- --seed 2K9H9HN --goal size --ante 6
 npm run engine -- --seed AAAAAAAA --json > route.json
 ```
 
+## Routes always finish
+
+If the clock runs out before the line reaches the last ante, a deterministic lookahead plays the rest
+of the route out. The reported route always ends on the final blind - cleared, or dead on it - instead
+of stopping at ante 6 because the search was busy.
+
 ## Branch points (re-evaluating the route)
 
 The engine does not hand back one line and call it done. At several ante boundaries along the route

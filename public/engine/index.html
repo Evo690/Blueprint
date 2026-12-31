@@ -597,7 +597,11 @@ function heroSection(result) {
       <div>
         <div class="sub">Highest ante reached</div>
         <div class="big">Ante ${result.highestAnte}<span class="sub"> / ${result.config.maxAnte}</span></div>
-        <div class="sub">plan ended at ante ${result.reachedAnte} · ${result.pv.length} decisions</div>
+        <div class="sub">${result.finalState.completed
+          ? `full route · ${result.pv.length} decisions · cleared ante ${result.highestAnte}`
+          : result.finalState.dead
+            ? `died on the ante ${result.reachedAnte} blind · ${result.pv.length} decisions`
+            : `route stopped at ante ${result.reachedAnte}`}</div>
         ${anteLadder(result)}
         <div style="margin-top:14px">
           <div class="bar ${progress.cls}"><span style="width:${progress.value.toFixed(1)}%"></span></div>

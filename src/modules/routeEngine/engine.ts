@@ -868,6 +868,53 @@ function beamSearch(
     return { best: bestEndpoint(beam, ctx), completed: true, depthReached };
 }
 
+/** Greedy lookahead value of a position: best objective reachable in `depth` decisions. */
+function lookaheadValue(state: GameState, ctx: SearchContext, depth: number): number {
+    if (depth <= 0 || state.dead || state.completed || state.ante > ctx.config.maxAnte) {
+        return goalObjective(state, ctx.world, ctx.goal);
+    }
+    const moves = legalMoves(state, ctx.world);
+    if (!moves.length) return goalObjective(state, ctx.world, ctx.goal);
+    let best = -Infinity;
+    for (const move of moves) {
+        const value = lookaheadValue(applyMove(state, ctx.world, move), ctx, depth - 1);
+        if (value > best) best = value;
+    }
+    return best;
+}
+
+/**
+ * Whatever the clock did, an answer has to reach the end of the run. A partial
+ * line that simply stops at ante 6 with lives in hand is not a plan - it is a
+ * search that ran out of time. This walks the rest of the route with a cheap
+ * deterministic lookahead so the reported route always finishes (or dies trying).
+ */
+function completeLine(line: Line, ctx: SearchContext): Line {
+    let state = line.state;
+    const moves = line.moves.slice();
+    let guard = 0;
+    while (!state.dead && !state.completed && state.ante <= ctx.config.maxAnte && guard < 60) {
+        guard += 1;
+        const legal = legalMoves(state, ctx.world);
+        if (!legal.length) break;
+        let bestMove = legal[0];
+        let bestValue = -Infinity;
+        for (const move of legal) {
+            const child = applyMove(state, ctx.world, move);
+            ctx.nodes += 1;
+            const value = lookaheadValue(child, ctx, 1);
+            if (value > bestValue) {
+                bestValue = value;
+                bestMove = move;
+            }
+        }
+        state = applyMove(state, ctx.world, bestMove);
+        moves.push(bestMove);
+    }
+    const score = goalObjective(state, ctx.world, ctx.goal);
+    return { state, moves, score, staticEval: score, rolloutMean: score };
+}
+
 /** Where a line first stands at the start of an ante. */
 function anteEntry(
     root: GameState,
@@ -1440,6 +1487,18 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         }
     }
     const branchNodes = ctx.nodes - nodesBeforeBranches;
+
+    // ---- completion pass ----------------------------------------------------
+    if (!best.state.dead && !best.state.completed && best.state.ante <= config.maxAnte) {
+        const before = best.moves.length;
+        const finished = completeLine(best, ctx);
+        if (finished.moves.length > before) {
+            best = finished;
+            logs.push(
+                `completed: the search stopped at ${before} decisions, lookahead finished the run (ante ${finished.state.ante}${finished.state.dead ? ', lost' : ', cleared'})`
+            );
+        }
+    }
 
     // Final root table (deeper information can change the order).
     rootTable = scoreMoves(root, world, Math.max(3, config.rollouts), config.goal, ctx);
