@@ -45,7 +45,32 @@ node engine/dist/route-engine.mjs --seed BLUEPRINT --goal score --effort fast
 | `naneinf` | the score exponent, toward Balatro's overflow point at 1.8e308 |
 | `size` | deck size, while still clearing the blinds |
 
-Every goal still values survival - the objective trades some positional value for its target.
+Every goal still values survival - the objective trades some positional value for its target - and
+every goal builds plan-first: the deck gets bent around whichever shape joker the route finds.
+
+## Build plans
+
+The report does not only say which blind to play - it says which *build* the line is running. Shape
+jokers (Baron, The Idol, Sock and Buskin, Ancient Joker, Even Steven, ...) make the engine commit to
+a deck composition (Kings, face cards, one suit, even ranks), packs start offering the copies that
+build is hunting (`Death x4 Kings`), and composition is worth xmult that grows with every matching
+card.
+
+```
+STRATEGY
+ King build - duplicate Kings until half the deck is royalty
+ The Idol (xmult per King held in hand) in the build by ante 2, deck has 32 Kings (started at 4)
+ cards 4 -> 32 of 16 · composition x15.28 (ceiling x18.46)
+  A2 Play Small Blind → Buffoon Pack: The Idol
+      The Idol reads xmult per King held in hand - commit to that shape
+  A4 Play Big Blind → Spectral Pack: Cryptid
+      King 4 → 8 · composition x3.26
+  ...
+ plan pursuit explored · 21 plies · 805 nodes · -11.73
+```
+
+`--json` exposes the same thing as `result.strategy` (`archetype`, `anchor`, `cards`, `target`,
+`multiplier`, `potentialMultiplier`, `steps`, `next`, `pursuit`).
 
 ## Output
 

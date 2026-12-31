@@ -209,7 +209,32 @@ export function formatReport(result: EngineResult): string {
         `search    depth ${result.stats.depth} · sel-depth ${result.stats.selectiveDepth} · ${result.stats.nodes.toLocaleString()} nodes · ${result.stats.rollouts.toLocaleString()} playouts · ${result.stats.ttHits.toLocaleString()} tt hits · ${result.stats.elapsedMs} ms · ${result.stats.nodesPerSecond.toLocaleString()} n/s`
     );
     lines.push(`goal      ${metrics.headline}`);
+    lines.push(
+        `build     ${result.strategy.label}${result.strategy.anchor ? ` · anchor ${result.strategy.anchor}` : ''}${result.strategy.target ? ` · ${result.strategy.cards}/${result.strategy.target} cards` : ''}`
+    );
     lines.push(rule);
+
+    if (result.strategy.archetype || result.strategy.steps.length) {
+        lines.push('STRATEGY');
+        lines.push(` ${result.strategy.label} - ${result.strategy.blurb}`);
+        lines.push(` ${result.strategy.trigger}`);
+        if (result.strategy.target > 0) {
+            lines.push(
+                ` cards ${result.strategy.base} -> ${result.strategy.cards} of ${result.strategy.target} · composition x${result.strategy.multiplier.toFixed(2)} (ceiling x${result.strategy.potentialMultiplier.toFixed(2)})`
+            );
+        }
+        for (const step of result.strategy.steps) {
+            lines.push(`  A${step.ante} ${step.label}`);
+            lines.push(`      ${step.note}`);
+        }
+        for (const item of result.strategy.next) lines.push(`  next: ${item}`);
+        if (result.strategy.pursuit) {
+            lines.push(
+                `  plan pursuit ${result.strategy.pursuit.adopted ? 'ADOPTED' : 'explored'} · ${result.strategy.pursuit.plies} plies · ${result.strategy.pursuit.nodes.toLocaleString()} nodes · ${fmt(result.strategy.pursuit.score)}`
+            );
+        }
+        lines.push(rule);
+    }
 
     lines.push('ROUTE');
     for (const step of result.pv) {

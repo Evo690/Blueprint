@@ -135,6 +135,23 @@
     background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
 }
 
+.planCard {
+    border: 1px solid light-dark(var(--mantine-color-grape-2), rgba(132, 94, 247, 0.35));
+    background:
+        radial-gradient(600px 180px at 100% 0%, rgba(132, 94, 247, 0.14), transparent 60%),
+        light-dark(var(--mantine-color-white), var(--mantine-color-dark-7));
+    padding: var(--mantine-spacing-md);
+}
+
+.planStep {
+    display: flex;
+    gap: var(--mantine-spacing-xs);
+    align-items: flex-start;
+    padding: 4px 8px;
+    border-radius: var(--mantine-radius-sm);
+    background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
 .pathRow {
     display: flex;
     gap: var(--mantine-spacing-sm);

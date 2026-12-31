@@ -1,3 +1,4 @@
+import { compositionMultiplier, focusOf, focusProgress, matchingCards, supportingJokers } from './build';
 import type { EvalBreakdown, GameState, Goal, GoalMetrics } from './types';
 import type { SeedWorld } from './world';
 
@@ -32,9 +33,15 @@ export function strength(state: GameState): number {
         if (joker.traits.includes('xmult')) xmult++;
         if (joker.traits.includes('retrigger')) retrigger++;
     }
+    // A deck that is actually made of what the jokers read hits harder.
+    const focus = focusOf(state);
+    const planStrength = focus
+        ? Math.min(matchingCards(state.deck, focus), 34) * 0.42 * Math.min(supportingJokers(state).length, 2)
+        : 0;
     const raw =
         20 +
         sum +
+        planStrength +
         Math.min(state.handLevel, 18) * 1.05 +
         Math.min(state.deckBonus, 18) * 0.6 +
         state.vouchers * 1.4;
@@ -52,11 +59,21 @@ export function blindScore(state: GameState): number {
     let mult = 2;
     let xProduct = 1;
     let retriggers = 0;
+    // Retriggers count no matter which build the joker belongs to - they are the
+    // exponent on the xmult chain, not a xmult of their own.
     for (const joker of state.jokers) {
+        if (joker.traits.includes('retrigger')) retriggers += 1;
+    }
+    for (const joker of state.jokers) {
+        if (joker.synergy) continue; // paid for by the deck composition below
         const value = effectivePower(joker, state.ante);
         if (joker.traits.includes('mult')) mult += value * 0.55;
         if (joker.traits.includes('xmult')) xProduct *= 1 + value / 11;
-        if (joker.traits.includes('retrigger')) retriggers += 1;
+    }
+    // Shape jokers only pay out through the deck: a Baron is worth what the
+    // Kings in the deck are worth, which is what makes duplicating them the plan.
+    for (const archetype of new Set(supportingJokers(state).map(row => row.synergy))) {
+        xProduct *= compositionMultiplier(state, archetype);
     }
     // Retriggers re-apply the xmult chain - that is how Balatro builds run away.
     const chain = Math.pow(xProduct, 1 + 0.6 * retriggers);
@@ -97,7 +114,10 @@ export function evaluate(state: GameState, world: SeedWorld): EvalBreakdown {
         if (joker.traits.includes('retrigger')) retrigger++;
         if (joker.traits.includes('variance')) variance++;
     }
-    const synergy = 0.55 * Math.min(xmult, 4) / 4 + 0.25 * Math.min(retrigger, 3) / 3;
+    // A committed deck is worth more than a pile of good cards.
+    const focus = focusOf(state);
+    const plan = focus ? 0.5 * focusProgress(state, focus) : 0;
+    const synergy = 0.55 * Math.min(xmult, 4) / 4 + 0.25 * Math.min(retrigger, 3) / 3 + plan;
 
     // 4. Consistency - spare lives and a cash cushion are insurance.
     const consistency = 0.28 * state.lives + 0.12 * clamp(state.money / 20, 0, 1);

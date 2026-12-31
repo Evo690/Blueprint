@@ -1,4 +1,16 @@
-import { EDITION_POWER } from './content';
+import { ARCHETYPES, EDITION_POWER } from './content';
+import {
+    applyProfileDelta,
+    cloneProfile,
+    compositionMultiplier,
+    copyLabel,
+    describeDelta,
+    focusOf,
+    genericDelta,
+    matchingCards,
+    potentialMultiplier,
+    supportingJokers,
+} from './build';
 import {
     blindScore,
     evaluate,
@@ -26,8 +38,10 @@ import type {
     PackCard,
     PromisingPath,
     RouteStep,
+    StrategyPlan,
+    StrategyStep,
 } from './types';
-import type { Edition, JokerTrait, TagEffect } from './content';
+import type { Archetype, Edition, JokerTrait, TagEffect } from './content';
 
 const now = (): number =>
     typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -35,6 +49,8 @@ const now = (): number =>
         : Date.now();
 
 const fmtPawns = (pawns: number): string => `${pawns > 0 ? '+' : ''}${pawns.toFixed(2)}`;
+
+const cellPrice = (cost: number): string => (cost === 0 ? 'free' : `-$${cost}`);
 
 // ---------------------------------------------------------------------------
 // State
@@ -51,6 +67,7 @@ export function initialState(world: SeedWorld): GameState {
         handLevel: world.deck.handLevel,
         deckBonus: world.deck.deckBonus,
         deckSize: world.deck.deckSize,
+        deck: cloneProfile(world.deck.profile),
         vouchers: 0,
         rerolls: 0,
         bought: [],
@@ -74,6 +91,7 @@ export function initialState(world: SeedWorld): GameState {
 
 const clone = (state: GameState): GameState => ({
     ...state,
+    deck: cloneProfile(state.deck),
     jokers: state.jokers.map(j => ({ ...j, traits: j.traits.slice() })),
     bought: state.bought.slice(),
     packsOpened: state.packsOpened.slice(),
@@ -103,9 +121,10 @@ function makeJoker(
     power: number,
     traits: ReadonlyArray<JokerTrait>,
     edition: Edition,
-    cost: number
+    cost: number,
+    synergy?: Archetype
 ): OwnedJoker {
-    return { name, rarity, power: power + EDITION_POWER[edition], traits, edition, cost };
+    return { name, rarity, power: power + EDITION_POWER[edition], traits, edition, cost, synergy };
 }
 
 function freeJokerFor(world: SeedWorld, state: GameState, salt: string): OwnedJoker {
@@ -113,7 +132,7 @@ function freeJokerFor(world: SeedWorld, state: GameState, salt: string): OwnedJo
     const roll = rng.float();
     const rarity = roll < 0.62 ? 'common' : roll < 0.9 ? 'uncommon' : 'rare';
     const joker = rng.pick(world.rarityPool(rarity));
-    return makeJoker(joker.name, joker.rarity, joker.power, joker.traits, 'base', 0);
+    return makeJoker(joker.name, joker.rarity, joker.power, joker.traits, 'base', 0, joker.synergy);
 }
 
 function weakestIndex(state: GameState): number {
@@ -124,15 +143,31 @@ function weakestIndex(state: GameState): number {
     return weakest;
 }
 
-function cardValue(card: PackCard): number {
+function cardValue(card: PackCard, state?: GameState): number {
     if (card.joker) {
-        return (
+        const base =
             card.joker.power +
             (EDITION_POWER[(card.edition ?? 'base')] ?? 0) +
-            (card.joker.rarity === 'legendary' ? 8 : 0)
-        );
+            (card.joker.rarity === 'legendary' ? 8 : 0);
+        // A joker that opens a build is worth more than its stat line: it gives
+        // every future card-copy a target.
+        const synergy = card.joker.synergy;
+        if (!synergy) return base;
+        const already = state ? matchingCards(state.deck, synergy) : 4;
+        const startBonus = state && focusOf(state) === synergy ? 0 : 4.5;
+        return base + startBonus + Math.min(already, 16) * 0.25;
     }
     if (card.handLevels) return card.handLevels * 1.7;
+    if (card.profile && card.synergy) {
+        // Copies count double early (they unlock the payoff) and keep counting.
+        const cards = matchingCards(
+            state?.deck ?? { kings: 4, queens: 4, faces: 12, even: 20, odd: 16, suits: [13, 13, 13, 13] },
+            card.synergy
+        );
+        const target = ARCHETYPES[card.synergy].target;
+        const progress = Math.min(1, cards / target);
+        return (card.deckBonus ?? 0) * 1.2 + 2.6 + (1 - progress) * 5.2;
+    }
     if (card.deckBonus) return card.deckBonus * 1.2;
     if (card.money) return card.money * 0.85;
     if (card.powerBoost) return card.powerBoost;
@@ -193,7 +228,7 @@ export function legalMoves(state: GameState, world: SeedWorld): Array<Move> {
             const ranked = pack.cards
                 .map((card, index) => ({ card, index }))
                 .filter(({ card }) => !card.joker || canTakeJoker(world, afterPlay, (card.edition ?? 'base')))
-                .sort((a, b) => cardValue(b.card) - cardValue(a.card))
+                .sort((a, b) => cardValue(b.card, afterPlay) - cardValue(a.card, afterPlay))
                 .slice(0, 2);
             for (const { card, index } of ranked) {
                 moves.push({
@@ -265,6 +300,7 @@ function applyTag(state: GameState, tag: TagEffect, world: SeedWorld): void {
         case 'deck':
             state.deckBonus += tag.deckBonus;
             state.deckSize += tag.deckBonus;
+            state.deck = applyProfileDelta(state.deck, genericDelta(state.deck, tag.deckBonus));
             break;
         case 'joker':
             if (canTakeJoker(world, state, 'base')) {
@@ -339,7 +375,15 @@ export function applyMove(state: GameState, world: SeedWorld, move: Move): GameS
             next.money -= offer.cost;
             next.spent += offer.cost;
             next.jokers.push(
-                makeJoker(offer.joker.name, offer.joker.rarity, offer.joker.power, offer.joker.traits, offer.edition, offer.cost)
+                makeJoker(
+                    offer.joker.name,
+                    offer.joker.rarity,
+                    offer.joker.power,
+                    offer.joker.traits,
+                    offer.edition,
+                    offer.cost,
+                    offer.joker.synergy
+                )
             );
             next.bought.push(offer.slot);
             if (offer.free) next.freeJoker = false;
@@ -371,7 +415,8 @@ export function applyMove(state: GameState, world: SeedWorld, move: Move): GameS
                         card.joker.power,
                         card.joker.traits,
                         (card.edition ?? 'base'),
-                        0
+                        0,
+                        card.joker.synergy
                     )
                 );
             }
@@ -381,7 +426,13 @@ export function applyMove(state: GameState, world: SeedWorld, move: Move): GameS
             }
             if (card.handLevels) next.handLevel += card.handLevels;
             if (card.deckBonus) next.deckBonus += card.deckBonus;
-            if (card.cards) next.deckSize += card.cards;
+            if (card.cards) {
+                next.deckSize += card.cards;
+                next.deck = applyProfileDelta(
+                    next.deck,
+                    card.profile ?? genericDelta(next.deck, card.cards)
+                );
+            }
             if (card.powerBoost && next.jokers.length > 0) {
                 let best = 0;
                 for (let i = 1; i < next.jokers.length; i++) {
@@ -460,8 +511,18 @@ function describeMicro(move: Move, state: GameState, world: SeedWorld): { label:
         }
         case 'reroll':
             return { label: 'Reroll shop', detail: `-$${move.cost}` };
-        case 'openPack':
-            return { label: `Open ${move.label}`, detail: `-$${move.cost}` };
+        case 'openPack': {
+            const pack = world.packs(state).find(entry => entry.slot === move.index);
+            const card = pack?.cards[move.pick];
+            const swing =
+                card?.profile && card.synergy
+                    ? describeDelta(state.deck, applyProfileDelta(state.deck, card.profile), card.synergy)
+                    : '';
+            return {
+                label: `Open ${move.label}`,
+                detail: `${cellPrice(move.cost)}${swing ? ` · ${swing}` : ''}`,
+            };
+        }
         case 'sell':
             return { label: `Sell ${move.name}`, detail: `+$${move.refund}` };
         case 'leave':
@@ -586,9 +647,28 @@ interface SearchContext {
     ttHits: number;
     linesExplored: number;
     collapsedAtAnte: number | null;
+    /** >0 turns the beam into a plan follower (used by the plan pursuit pass) */
+    planBias: number;
+    /** the build the pursuit is chasing, even before the anchor joker shows up */
+    focusOverride: Archetype | null;
 }
 
 const outOfTime = (ctx: SearchContext): boolean => now() > ctx.deadline;
+
+/**
+ * How much a move advances the build plan. The search uses this to follow a
+ * plan line even when a detour looks marginally better in the short term -
+ * that is the "if I find the King joker I go and make more Kings" behaviour.
+ */
+function planAdvanceWeight(before: GameState, after: GameState, ctx: SearchContext): number {
+    const focus = ctx.focusOverride ?? focusOf(before) ?? focusOf(after);
+    if (!focus) return 0;
+    const gained = matchingCards(after.deck, focus) - matchingCards(before.deck, focus);
+    const anchors = supportingJokers(after).length - supportingJokers(before).length;
+    const focusJokers = supportingJokers(after).filter(row => row.synergy === focus).length;
+    const focusJokersBefore = supportingJokers(before).filter(row => row.synergy === focus).length;
+    return gained + anchors * 2.5 + (focusJokers - focusJokersBefore) * 2;
+}
 
 function staticEvalOf(state: GameState, ctx: SearchContext): number {
     const key = stateKey(state);
@@ -670,6 +750,7 @@ function beamSearch(
                 const child = applyMove(entry.state, ctx.world, move);
                 const childKey = stateKey(child);
                 const staticValue = staticEvalOf(child, ctx);
+                const bias = ctx.planBias > 0 ? ctx.planBias * planAdvanceWeight(entry.state, child, ctx) : 0;
                 const rng = new Rng([ctx.world.seed, 'roll', childKey]);
                 const horizon = Math.min(4, Math.max(2, ctx.config.maxAnte - Math.floor(ply / 3)));
                 let sum = 0;
@@ -680,7 +761,7 @@ function beamSearch(
                 candidates.push({
                     state: child,
                     moves: [...entry.moves, move],
-                    score: 0.62 * (sum / rollouts) + 0.38 * staticValue,
+                    score: 0.62 * (sum / rollouts) + 0.38 * staticValue + bias,
                     staticEval: staticValue,
                     rolloutMean: sum / rollouts,
                 });
@@ -710,6 +791,181 @@ function beamSearch(
     return { best: beam[0] ?? null, completed: true, depthReached };
 }
 
+/** The first build the chosen line commits to, if any. */
+function focusAlongLine(root: GameState, moves: Array<Move>, world: SeedWorld): Archetype | null {
+    let cursor = root;
+    let focus: Archetype | null = focusOf(cursor);
+    for (const move of moves) {
+        cursor = applyMove(cursor, world, move);
+        if (!focus) focus = focusOf(cursor);
+        if (cursor.dead || cursor.completed) break;
+    }
+    return focus;
+}
+
+/**
+ * Read the chosen line back and explain the plan it is actually running: which
+ * build it committed to, when the anchor joker turned up, how much deck fixing
+ * it did, what that composition is worth, and what to do next.
+ */
+function buildStrategy(
+    root: GameState,
+    finalState: GameState,
+    moves: Array<Move>,
+    world: SeedWorld,
+    pursuit: StrategyPlan['pursuit']
+): StrategyPlan {
+    // Which build did the line end up holding? That is the plan. If the run never
+    // held a shape joker, fall back to the first one it did hold on the way.
+    let archetype: Archetype | null = focusOf(finalState);
+    if (!archetype) {
+        let probe = root;
+        for (const move of moves) {
+            probe = applyMove(probe, world, move);
+            archetype = focusOf(probe);
+            if (archetype) break;
+        }
+    }
+
+    const steps: Array<StrategyStep> = [];
+    let anchor: string | null = null;
+    let anchorReads: Archetype | null = null;
+    let anchorAnte = 0;
+    let cursor = root;
+
+    for (const move of moves) {
+        if (cursor.dead || cursor.completed) break;
+        const before = cursor;
+        const after = applyMove(cursor, world, move);
+        const description = describeMove(move, before, world);
+        const beforeNames = new Set(before.jokers.map(j => j.name));
+        const added = after.jokers.filter(j => !beforeNames.has(j.name));
+
+        const newAnchor = added.find(j => j.synergy && (!archetype || j.synergy === archetype));
+        if (newAnchor && newAnchor.synergy) {
+            if (!anchor) {
+                anchor = newAnchor.name;
+                anchorReads = newAnchor.synergy;
+                anchorAnte = before.ante;
+                archetype = archetype ?? newAnchor.synergy;
+            }
+            steps.push({
+                ante: before.ante,
+                label: description.label,
+                note: `${newAnchor.name} reads ${ARCHETYPES[newAnchor.synergy].reads} - commit to that shape`,
+            });
+        } else if (archetype && matchingCards(after.deck, archetype) > matchingCards(before.deck, archetype)) {
+            steps.push({
+                ante: before.ante,
+                label: description.label,
+                note: `${describeDelta(before.deck, after.deck, archetype)} · composition x${compositionMultiplier(after, archetype).toFixed(2)}`,
+            });
+        }
+
+        cursor = after;
+    }
+
+    if (archetype && !anchor) {
+        // The line may start with the anchor already in hand.
+        const held = finalState.jokers.find(j => j.synergy === archetype);
+        if (held && held.synergy) {
+            anchor = held.name;
+            anchorReads = held.synergy;
+            anchorAnte = finalState.ante;
+        }
+    }
+
+    if (!archetype) {
+        const xmultJokers = finalState.jokers.filter(j => j.traits.includes('xmult'));
+        if (xmultJokers.length > 0) {
+            const retrigger = finalState.jokers.filter(j => j.traits.includes('retrigger')).length;
+            return {
+                archetype: null,
+                label: retrigger > 1 ? 'xmult + retrigger stack' : 'xmult stack',
+                blurb: retrigger
+                    ? 'retriggers re-apply the xmult chain, which is how scores run away'
+                    : 'stack plain xmult jokers - they multiply instead of adding',
+                anchor: xmultJokers[0].name,
+                trigger: `${xmultJokers.length} xmult joker${xmultJokers.length === 1 ? '' : 's'}${retrigger ? ` and ${retrigger} retrigger${retrigger === 1 ? '' : 's'}` : ''} doing the work`,
+                cards: 0,
+                target: 0,
+                base: 0,
+                multiplier: 1,
+                potentialMultiplier: 1,
+                steps,
+                next: [
+                    'add a retrigger joker (Sock and Buskin, Hanging Chad) to exponentiate the chain',
+                    'a joker that reads the deck (Baron, the suit jokers) would give every copy a payoff',
+                    'keep the bank above $15 so a rare xmult can be bought outright',
+                ],
+                pursuit,
+            };
+        }
+        return {
+            archetype: null,
+            label: 'No build committed',
+            blurb: 'No joker in this line reads a card shape, so the deck stays generic.',
+            anchor: null,
+            trigger: 'nothing to build around yet',
+            cards: 0,
+            target: 0,
+            base: 0,
+            multiplier: 1,
+            potentialMultiplier: 1,
+            steps,
+            next: [
+                'hunt a joker that reads cards (Baron, Sock and Buskin, a suit joker)',
+                'keep cash for the pack that follows the first anchor',
+            ],
+            pursuit,
+        };
+    }
+
+    const info = ARCHETYPES[archetype];
+    const cards = matchingCards(finalState.deck, archetype);
+    const base = matchingCards(root.deck, archetype);
+    const multiplier = compositionMultiplier(finalState, archetype);
+    const potential = potentialMultiplier(finalState, archetype);
+
+    const next: Array<string> = [];
+    if (cards < info.target) {
+        next.push(`copy ${info.target - cards} more ${info.card}s (${copyLabel(archetype, info.target - cards, finalState.deck)})`);
+    } else {
+        next.push(`${cards} ${info.card}s is already past target - extra copies still multiply the chain`);
+    }
+    const plainXmult = finalState.jokers.filter(j => j.traits.includes('xmult') && !j.synergy).length;
+    if (plainXmult === 0) next.push('add a plain xmult joker so the copies compound instead of stacking flat');
+    if (finalState.money < 8) next.push('bank cash - deck-fixing packs cost $4 a visit');
+    const freeSlots = Math.max(0, jokerCapacity(world) - finalState.jokers.filter(j => j.edition !== 'negative').length);
+    if (freeSlots > 0) {
+        next.push(`fill ${freeSlots} open joker slot${freeSlots === 1 ? '' : 's'} with ${info.label.toLowerCase()} pieces`);
+    }
+
+    const anchorReadsLabel = anchorReads ? ARCHETYPES[anchorReads].reads : info.reads;
+    return {
+        archetype,
+        label: info.label,
+        blurb: info.plan,
+        anchor,
+        trigger: anchor
+            ? `${anchor} (${anchorReadsLabel}) in the build by ante ${anchorAnte}, deck has ${cards} ${info.card}${cards === 1 ? '' : 's'} (started at ${base})`
+            : `${info.reads} - the pieces came from packs, no single anchor joker`,
+        cards,
+        target: info.target,
+        base,
+        multiplier: round2(multiplier),
+        potentialMultiplier: round2(potential),
+        steps: steps.slice(0, 8),
+        next,
+        pursuit,
+    };
+}
+
+/** The build plan for a single position - used by tests and the CLI. */
+export function planOverview(state: GameState, world: SeedWorld): StrategyPlan {
+    return buildStrategy(state, state, [], world, null);
+}
+
 export interface ThinkOptions {
     onProgress?: (progress: EngineProgress) => void;
 }
@@ -736,12 +992,14 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         config,
         goal: config.goal,
         tt: new Map<string, number>(),
-        deadline: started + config.timeBudgetMs * 0.55,
+        deadline: started + config.timeBudgetMs * 0.45,
         nodes: 0,
         rollouts: 0,
         ttHits: 0,
         linesExplored: 0,
         collapsedAtAnte: null,
+        planBias: 0,
+        focusOverride: null,
     };
 
     const rootScore = staticEvalOf(root, ctx);
@@ -791,7 +1049,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     let rootTable = scoreMoves(root, world, config.rollouts, config.goal, ctx);
 
     // ---- selective deepening ------------------------------------------------
-    ctx.deadline = started + config.timeBudgetMs;
+    ctx.deadline = started + config.timeBudgetMs * 0.75;
     const selective: Array<PromisingPath> = [];
     let adoptedKey: string | null = null;
     let selectiveDepth = 0;
@@ -872,6 +1130,67 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
     for (const entry of selective) entry.adopted = entry.key === adoptedKey;
     selectiveNodes = ctx.nodes - nodesBeforeSelective;
 
+    // ---- plan pursuit -------------------------------------------------------
+    // Once the line has found a shape to build around, the engine stops looking
+    // at everything equally and follows that build as deep as the clock allows:
+    // copy the cards it reads, buy the pieces that multiply them, and only then
+    // compare the result with the line it already had.
+    const nodesBeforePlan = ctx.nodes;
+    let pursuit: StrategyPlan['pursuit'] = null;
+    const lineFocus = focusAlongLine(root, best.moves, world);
+    if (lineFocus && !outOfTime(ctx)) {
+        ctx.deadline = started + config.timeBudgetMs;
+        ctx.focusOverride = lineFocus;
+        ctx.planBias = 2.4;
+        options.onProgress?.({
+            phase: 'selective',
+            depth: maxPlies,
+            plies: best.moves.length,
+            score: best.score,
+            bestLine: best.moves.map(m => describeMove(m, root, world).label),
+            logs: logs.slice(-40),
+            nodes: ctx.nodes,
+            rollouts: ctx.rollouts,
+            elapsedMs: Math.round(now() - started),
+            nodesPerSecond: 0,
+            selective: `plan: ${ARCHETYPES[lineFocus].label}`,
+        });
+        const planRun = beamSearch(root, maxPlies, config.breadth + 2, config.rollouts + 2, ctx);
+        ctx.planBias = 0;
+        ctx.focusOverride = null;
+
+        if (planRun.best) {
+            const endpoint = planRun.best.staticEval;
+            const current = staticEvalOf(best.state, ctx);
+            const longer = planRun.best.moves.length > best.moves.length;
+            const adopted = longer || (planRun.best.moves.length === best.moves.length && endpoint > current);
+            if (adopted) {
+                best = {
+                    state: planRun.best.state,
+                    moves: planRun.best.moves,
+                    score: endpoint,
+                    staticEval: endpoint,
+                    rolloutMean: planRun.best.rolloutMean,
+                };
+                logs.push(
+                    `plan pursuit: ${ARCHETYPES[lineFocus].label} · the plan line wins with ${fmtPawns(endpoint)} at ply ${planRun.best.moves.length}`
+                );
+            } else {
+                logs.push(
+                    `plan pursuit: ${ARCHETYPES[lineFocus].label} · plan line reached ${fmtPawns(endpoint)}, main line keeps ${fmtPawns(current)}`
+                );
+            }
+            pursuit = {
+                adopted,
+                score: round2(endpoint),
+                plies: planRun.best.moves.length,
+                nodes: ctx.nodes - nodesBeforePlan,
+            };
+            selectiveDepth = Math.max(selectiveDepth, planRun.best.moves.length);
+        }
+    }
+    const planNodes = ctx.nodes - nodesBeforePlan;
+
     // Final root table (deeper information can change the order).
     rootTable = scoreMoves(root, world, Math.max(3, config.rollouts), config.goal, ctx);
 
@@ -931,6 +1250,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
 
     const finalEval = evaluate(cursor, world);
     const metrics = goalMetrics(cursor, world, config.goal);
+    const strategy = buildStrategy(root, cursor, best.moves, world, pursuit);
     const finalScore = best.moves.length ? best.score : metrics.objective;
 
     // A few random playouts, kept so the search is auditable.
@@ -962,6 +1282,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         pv,
         rootMoves: rootTable.map(entry => entry.analysis),
         promisingPaths: selective,
+        strategy,
         goalMetrics: metrics,
         evalHistory: pv.map((entry, index) => ({ ply: index + 1, eval: entry.evalAfter })),
         anteSummaries,
@@ -976,6 +1297,7 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
             linesExplored: ctx.linesExplored,
             selectiveDepth,
             selectiveNodes,
+            planNodes,
         },
         logs,
         randomLines,

@@ -44,6 +44,7 @@ import type {
     MoveAnalysis,
     PromisingPath,
     RouteStep,
+    StrategyPlan,
 } from '../../../modules/routeEngine/types';
 
 type Effort = 'fast' | 'balanced' | 'deep';
@@ -393,6 +394,108 @@ function GoalHud({ result }: { result: EngineResult }) {
                     </div>
                 ))}
             </div>
+        </Paper>
+    );
+}
+
+function StrategyCard({ plan }: { plan: StrategyPlan }) {
+    const progress = plan.target > 0 ? Math.min(100, (plan.cards / plan.target) * 100) : 0;
+    const cells = [
+        { label: 'Anchor', value: plan.anchor ?? '—' },
+        { label: 'Cards', value: plan.target > 0 ? `${plan.cards} / ${plan.target}` : `${plan.cards}` },
+        { label: 'Composition', value: `x${plan.multiplier.toFixed(2)}` },
+        { label: 'Ceiling', value: `x${plan.potentialMultiplier.toFixed(2)}` },
+    ];
+
+    return (
+        <Paper className={classes.planCard} radius="md">
+            <Group justify="space-between" align="flex-start" wrap="nowrap">
+                <Box style={{ minWidth: 0 }}>
+                    <Text fz={11} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.1em' }}>
+                        Strategy · the plan it is running
+                    </Text>
+                    <Text fz="lg" fw={700} ff="monospace">
+                        {plan.label}
+                    </Text>
+                    <Text fz="xs" c="dimmed" maw={640}>
+                        {plan.blurb}
+                    </Text>
+                </Box>
+                <Badge color={plan.pursuit?.adopted ? 'teal' : 'grape'} variant="light" size="lg" style={{ flexShrink: 0 }}>
+                    {plan.pursuit ? (plan.pursuit.adopted ? 'plan line adopted' : 'plan line explored') : 'plan only'}
+                </Badge>
+            </Group>
+
+            <Text fz="xs" mt={6} c="dimmed" ff="monospace">
+                {plan.trigger}
+            </Text>
+
+            {plan.target > 0 && (
+                <>
+                    <Progress mt="sm" value={progress} color="grape" size={10} radius="xl" />
+                    <Text fz={10} c="dimmed" mt={4}>
+                        {plan.base} at the start → {plan.cards} now · target {plan.target}
+                    </Text>
+                </>
+            )}
+
+            <div className={classes.metricRow}>
+                {cells.map(cell => (
+                    <div key={cell.label} className={classes.metricCell}>
+                        <Text fz={10} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.08em' }}>
+                            {cell.label}
+                        </Text>
+                        <Text fz="sm" ff="monospace" fw={700} lineClamp={1}>
+                            {cell.value}
+                        </Text>
+                    </div>
+                ))}
+            </div>
+
+            {plan.steps.length > 0 && (
+                <Stack gap={4} mt="sm">
+                    <Text fz={10} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.08em' }}>
+                        Plan moves
+                    </Text>
+                    {plan.steps.map((step, index) => (
+                        <div key={`${step.label}-${index}`} className={classes.planStep}>
+                            <Badge size="xs" variant="light" color="grape" style={{ flexShrink: 0 }}>
+                                A{step.ante}
+                            </Badge>
+                            <Box style={{ minWidth: 0 }}>
+                                <Text fz="xs" fw={600} lineClamp={1}>
+                                    {step.label}
+                                </Text>
+                                <Text fz={10} c="dimmed" lineClamp={2}>
+                                    {step.note}
+                                </Text>
+                            </Box>
+                        </div>
+                    ))}
+                </Stack>
+            )}
+
+            {plan.next.length > 0 && (
+                <Box mt="sm">
+                    <Text fz={10} tt="uppercase" c="dimmed" fw={700} style={{ letterSpacing: '0.08em' }}>
+                        Next
+                    </Text>
+                    <Stack gap={2} mt={4}>
+                        {plan.next.map(item => (
+                            <Text key={item} fz="xs" c="dimmed">
+                                · {item}
+                            </Text>
+                        ))}
+                    </Stack>
+                </Box>
+            )}
+
+            {plan.pursuit && (
+                <Text fz={10} c="dimmed" mt={6} ff="monospace">
+                    plan pursuit · {plan.pursuit.plies} plies · {plan.pursuit.nodes.toLocaleString()} nodes · score{' '}
+                    {fmtScore(plan.pursuit.score)}
+                </Text>
+            )}
         </Paper>
     );
 }
@@ -792,6 +895,8 @@ export function RouteEngine() {
                     </div>
 
                     <GoalHud result={result} />
+
+                    <StrategyCard plan={result.strategy} />
 
                     <div className={classes.lowerGrid}>
                         <Stack gap="md">

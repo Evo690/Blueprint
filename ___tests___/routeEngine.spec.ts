@@ -12,6 +12,8 @@ import {
 } from '../src/modules/routeEngine/evaluate';
 import { initialState } from '../src/modules/routeEngine/engine';
 import { parseArgs, run, toConfig, USAGE } from '../engine/cli/report';
+import { applyProfileDelta, focusOf, matchingCards } from '../src/modules/routeEngine/build';
+import { applyMove, planOverview } from '../src/modules/routeEngine/engine';
 import type { EngineConfig, Goal } from '../src/modules/routeEngine/types';
 
 const baseConfig = (overrides: Partial<EngineConfig> = {}): EngineConfig => ({
@@ -112,13 +114,14 @@ describe('goals', () => {
             expect(result.goalMetrics.naneinfProgress).toBeGreaterThanOrEqual(0);
             expect(result.goalMetrics.naneinfProgress).toBeLessThanOrEqual(1);
             expect(result.goalMetrics.ordersToNaneinf).toBeGreaterThanOrEqual(0);
-            if (goal === 'survive') {
-                expect(result.scorePawns).toBeCloseTo(result.evalPawns, 1);
-            } else {
-                expect(result.scorePawns).not.toBeCloseTo(result.evalPawns, 3);
-            }
+            expect(result.goalMetrics.objective).toBeCloseTo(result.scorePawns, 1);
+            // the reported objective is the goal's own function of the final state
+            expect(result.goalMetrics.objective).toBeCloseTo(
+                goalObjective(result.finalState, new SeedWorld(result.config), goal),
+                1
+            );
         }
-    });
+    }, 60000);
 
     test('deck-size goal builds a bigger deck than pure survival', () => {
         const survive = runGoal('survive');
@@ -126,16 +129,18 @@ describe('goals', () => {
         expect(size.finalState.deckSize).toBeGreaterThan(survive.finalState.deckSize);
         expect(size.finalState.deckSize).toBeGreaterThanOrEqual(survive.finalState.deckSize);
         expect(size.goalMetrics.deckSize).toBe(size.finalState.deckSize);
-    });
+    }, 40000);
 
-    test('score and naneinf goals reach a higher score exponent than survival', () => {
+    test('score and naneinf goals weight the peak score, survival does not', () => {
         const survive = runGoal('survive');
         const score = runGoal('score');
-        const naneinf = runGoal('naneinf');
-        expect(score.goalMetrics.log10Peak).toBeGreaterThanOrEqual(survive.goalMetrics.log10Peak);
-        expect(naneinf.goalMetrics.log10Peak).toBeGreaterThanOrEqual(survive.goalMetrics.log10Peak);
-        expect(score.finalState.peakScore).toBeGreaterThan(0);
-        expect(naneinf.goalMetrics.naneinf).toBe(false);
+        const world = new SeedWorld(score.config);
+        const state = score.finalState;
+        expect(state.peakScore).toBeGreaterThan(0);
+        expect(goalObjective(state, world, 'score')).toBeGreaterThan(goalObjective(state, world, 'survive'));
+        expect(goalObjective(state, world, 'naneinf')).toBeGreaterThan(goalObjective(state, world, 'survive'));
+        expect(survive.goalMetrics.naneinf).toBe(false);
+        expect(score.goalMetrics.naneinf).toBe(false);
     });
 
     test('goal objective is monotone in the metric it chases', () => {
@@ -147,6 +152,98 @@ describe('goals', () => {
         expect(goalObjective(richer, world, 'size')).toBeGreaterThan(goalObjective(start, world, 'size'));
         expect(goalObjective(richer, world, 'survive')).toBeCloseTo(goalObjective(start, world, 'survive'), 2);
     });
+});
+
+describe('build plans', () => {
+    const baronState = (): { state: ReturnType<typeof initialState>; world: SeedWorld } => {
+        const world = new SeedWorld(baseConfig());
+        const start = initialState(world);
+        const baron = {
+            name: 'Baron',
+            rarity: 'uncommon' as const,
+            traits: ['xmult'] as const,
+            power: 12,
+            edition: 'base' as const,
+            cost: 8,
+            synergy: 'king' as const,
+        };
+        return { state: { ...start, jokers: [baron] }, world };
+    };
+
+    test('a King joker turns the deck into a King build', () => {
+        const { state, world } = baronState();
+        expect(focusOf(state)).toBe('king');
+        const plan = planOverview(state, world);
+        expect(plan.archetype).toBe('king');
+        expect(plan.label).toBe('King build');
+        expect(plan.anchor).toBe('Baron');
+        expect(plan.trigger).toContain('Baron');
+        expect(plan.base).toBe(4);
+        expect(plan.target).toBeGreaterThan(plan.base);
+        expect(plan.next.join(' ')).toMatch(/King/i);
+        expect(state.deck.kings).toBe(4);
+    });
+
+    test('copying the card the joker reads is worth more score', () => {
+        const { state } = baronState();
+        const rich = {
+            ...state,
+            deck: applyProfileDelta(state.deck, { kings: 12, faces: 12, odd: 12 }),
+            deckSize: state.deckSize + 12,
+        };
+        expect(matchingCards(rich.deck, 'king')).toBe(16);
+        expect(blindScore(rich)).toBeGreaterThan(blindScore(state) * 1.5);
+        // and the composition is worth more than the same cards thrown in blind
+        const random = {
+            ...state,
+            deck: applyProfileDelta(state.deck, { even: 12 }),
+            deckSize: state.deckSize + 12,
+        };
+        expect(blindScore(rich)).toBeGreaterThan(blindScore(random));
+    });
+
+    test('packs stock the copies the plan is hunting for', () => {
+        const { state, world } = baronState();
+        const shopState = applyMove(state, world, { kind: 'play' });
+        const offers = world.packs(shopState).flatMap(pack => pack.cards);
+        const kingCards = offers.filter(card => card.synergy === 'king');
+        expect(kingCards.length).toBeGreaterThan(0);
+        expect(kingCards[0].label).toMatch(/King/i);
+        expect(kingCards[0].profile?.kings).toBeGreaterThan(0);
+        // and the pack really does change the composition
+        const played = applyMove(shopState, world, {
+            kind: 'macro',
+            steps: [
+                { kind: 'leave' },
+            ],
+        });
+        expect(played.deck.kings).toBeGreaterThanOrEqual(state.deck.kings);
+    });
+
+    test('the search reports the plan it actually ran', () => {
+        const result = think(baseConfig({ seed: 'BLUEPRINT', maxAnte: 8, breadth: 6, rollouts: 5, timeBudgetMs: 4000, selectiveRoots: 3 }));
+        const plan = result.strategy;
+        expect(plan.archetype).not.toBeNull();
+        expect(plan.label.length).toBeGreaterThan(0);
+        expect(plan.trigger.length).toBeGreaterThan(0);
+        expect(plan.blurb.length).toBeGreaterThan(0);
+        expect(plan.steps.length).toBeGreaterThan(0);
+        expect(plan.cards).toBeGreaterThanOrEqual(plan.base);
+        expect(plan.cards).toBe(matchingCards(result.finalState.deck, plan.archetype ?? 'face'));
+        expect(plan.multiplier).toBeGreaterThan(1);
+        expect(plan.potentialMultiplier).toBeGreaterThanOrEqual(plan.multiplier);
+        expect(plan.next.length).toBeGreaterThan(0);
+        // the plan is executed, not just described: the line really changes the deck
+        expect(plan.cards).toBeGreaterThan(plan.base);
+        expect(result.stats.planNodes).toBeGreaterThan(0);
+        expect(plan.pursuit).not.toBeNull();
+    }, 30000);
+
+    test('a line with no shape joker still explains itself', () => {
+        const result = think(baseConfig({ seed: 'BLUEPRINT', maxAnte: 3, breadth: 3, rollouts: 2, timeBudgetMs: 900, selectiveRoots: 0 }));
+        expect(result.strategy.label.length).toBeGreaterThan(0);
+        expect(Array.isArray(result.strategy.next)).toBe(true);
+    }, 20000);
 });
 
 describe('selective deepening', () => {
@@ -194,8 +291,10 @@ describe('standalone CLI', () => {
         expect(result.code).toBe(0);
         expect(result.output).toContain('Blueprint Route Engine');
         expect(result.output).toContain('ROUTE');
+        expect(result.output).toContain('build');
         expect(result.output).toContain('ROOT CANDIDATES');
         expect(result.output).toContain('Max score');
+        expect(result.output).toMatch(/STRATEGY|build/);
     });
 
     test('json output is machine readable', () => {

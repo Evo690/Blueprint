@@ -1,4 +1,4 @@
-import type { Edition, JokerDef, JokerTrait, PackKind, Rarity, TagEffect } from './content';
+import type { Archetype, Edition, JokerDef, JokerTrait, PackKind, Rarity, TagEffect } from './content';
 
 /**
  * What the engine is trying to maximise.
@@ -33,6 +33,23 @@ export interface OwnedJoker {
     power: number;
     edition: Edition;
     cost: number;
+    /** the build this joker wants the deck to be made of */
+    synergy?: Archetype;
+}
+
+/**
+ * What the deck is made of. Real runs are won by concentrating the deck on one
+ * shape (Kings behind a Baron, face cards behind Sock and Buskin), so the engine
+ * tracks the composition, not just the card count.
+ */
+export interface DeckProfile {
+    kings: number;
+    queens: number;
+    faces: number;
+    even: number;
+    odd: number;
+    /** hearts, diamonds, clubs, spades */
+    suits: Array<number>;
 }
 
 export interface GameState {
@@ -47,6 +64,8 @@ export interface GameState {
     deckBonus: number;
     /** number of playing cards in the deck - the "size" goal chases this */
     deckSize: number;
+    /** rank/suit composition of the deck - the build plan reads this */
+    deck: DeckProfile;
     vouchers: number;
     /** rerolls used in the shop we are standing in */
     rerolls: number;
@@ -91,6 +110,10 @@ export interface PackCard {
     powerBoost?: number;
     /** playing cards added to the deck */
     cards?: number;
+    /** composition change (Kings copied, deck converted to a suit, ...) */
+    profile?: Partial<DeckProfile>;
+    /** the build this card feeds */
+    synergy?: Archetype;
 }
 
 export interface PackOffer {
@@ -147,6 +170,7 @@ export function stateKey(state: GameState): string {
         state.handLevel,
         state.deckBonus,
         state.deckSize,
+        `${state.deck.kings}.${state.deck.queens}.${state.deck.faces}.${state.deck.suits.join('-')}`,
         state.vouchers,
         state.rerolls,
         state.bought.join('.'),
@@ -225,6 +249,8 @@ export interface EngineStats {
     /** deepest ply reached while re-searching promising opening moves */
     selectiveDepth: number;
     selectiveNodes: number;
+    /** nodes spent on the plan-biased search */
+    planNodes: number;
 }
 
 export interface GoalMetrics {
@@ -258,6 +284,37 @@ export interface PromisingPath {
     adopted: boolean;
 }
 
+export interface StrategyStep {
+    ante: number;
+    label: string;
+    note: string;
+}
+
+export interface StrategyPlan {
+    /** the build the engine committed to, if it found one */
+    archetype: Archetype | null;
+    label: string;
+    blurb: string;
+    /** the joker that made the plan make sense */
+    anchor: string | null;
+    trigger: string;
+    /** matching cards now vs what a finished deck wants */
+    cards: number;
+    target: number;
+    /** cards of that shape the deck started with */
+    base: number;
+    /** xmult the composition is currently worth */
+    multiplier: number;
+    /** xmult ceiling if the deck gets fully fixed */
+    potentialMultiplier: number;
+    /** every plan move the chosen line actually made */
+    steps: Array<StrategyStep>;
+    /** what the engine would do next to keep the plan going */
+    next: Array<string>;
+    /** the deeper plan-biased search, when it ran */
+    pursuit: { adopted: boolean; score: number; plies: number; nodes: number } | null;
+}
+
 export interface EngineResult {
     seed: string;
     seedHash: string;
@@ -273,6 +330,8 @@ export interface EngineResult {
     pv: Array<RouteStep>;
     rootMoves: Array<MoveAnalysis>;
     promisingPaths: Array<PromisingPath>;
+    /** the build plan the search settled on */
+    strategy: StrategyPlan;
     goalMetrics: GoalMetrics;
     evalHistory: Array<{ ply: number; eval: number }>;
     anteSummaries: Array<AnteSummary>;

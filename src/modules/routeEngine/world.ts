@@ -9,8 +9,9 @@ import {
     shopRarityWeights,
 } from './content';
 import { Rng, hash32, normalizeSeed } from './rng';
+import { STANDARD_PROFILE, cloneProfile, focusOf, planOffers } from './build';
 import type { Edition, JokerDef, PackKind, TagEffect } from './content';
-import type { EngineConfig, GameState, PackCard, PackOffer, ShopOffer } from './types';
+import type { DeckProfile, EngineConfig, GameState, PackCard, PackOffer, ShopOffer } from './types';
 
 export interface DeckMods {
     startMoney: number;
@@ -19,6 +20,8 @@ export interface DeckMods {
     deckBonus: number;
     /** starting card count - the "deck size" goal grows this */
     deckSize: number;
+    /** what the starting deck is made of */
+    profile: DeckProfile;
     lives: number;
     blindReward: number;
     note: string;
@@ -31,6 +34,7 @@ export function deckMods(deck: string): DeckMods {
         handLevel: 0,
         deckBonus: 0,
         deckSize: 52,
+        profile: cloneProfile(STANDARD_PROFILE),
         lives: 2,
         blindReward: 0,
         note: 'Standard deck',
@@ -53,19 +57,41 @@ export function deckMods(deck: string): DeckMods {
         case 'Ghost Deck':
             return { ...base, note: 'Spectrals are stronger' };
         case 'Abandoned Deck':
-            return { ...base, deckBonus: 2, deckSize: 40, note: 'No face cards, leaner deck' };
+            return {
+                ...base,
+                deckBonus: 2,
+                deckSize: 40,
+                profile: { kings: 0, queens: 0, faces: 0, even: 20, odd: 16, suits: [10, 10, 10, 10] },
+                note: 'No face cards, leaner deck',
+            };
         case 'Checkered Deck':
-            return { ...base, deckBonus: 3, note: 'Two suits, flush value' };
+            return {
+                ...base,
+                deckBonus: 3,
+                profile: { ...cloneProfile(STANDARD_PROFILE), suits: [26, 26, 0, 0] },
+                note: 'Two suits, flush value',
+            };
         case 'Zodiac Deck':
             return { ...base, handLevel: 2, note: 'Starts with planet cards' };
         case 'Painted Deck':
-            return { ...base, startMoney: 5, deckSize: 62, note: '+2 hand size, bigger deck' };
+            return {
+                ...base,
+                startMoney: 5,
+                deckSize: 62,
+                profile: { kings: 5, queens: 5, faces: 14, even: 24, odd: 19, suits: [16, 16, 15, 15] },
+                note: '+2 hand size, bigger deck',
+            };
         case 'Anaglyph Deck':
             return { ...base, note: 'Double tags when skipping' };
         case 'Plasma Deck':
             return { ...base, deckBonus: 1, note: 'Balanced chips and mult' };
         case 'Erratic Deck':
-            return { ...base, deckBonus: 1, note: 'Random ranks, high variance' };
+            return {
+                ...base,
+                deckBonus: 1,
+                profile: { kings: 6, queens: 3, faces: 13, even: 22, odd: 14, suits: [14, 12, 13, 13] },
+                note: 'Random ranks, high variance',
+            };
         default:
             return base;
     }
@@ -207,7 +233,11 @@ export class SeedWorld {
 
     /** Two booster packs next to the shop card row. */
     packs(state: GameState): Array<PackOffer> {
-        const cacheKey = `${state.ante}|${state.blind}|${state.rerolls}|${state.vouchers}`;
+        // Packs respond to the build you are actually on, so the focus is part of
+        // the seed for this shop (otherwise two routes with different jokers but
+        // the same ante would be handed the same packs).
+        const focus = focusOf(state);
+        const cacheKey = `${state.ante}|${state.blind}|${state.rerolls}|${state.vouchers}|${focus ?? '-'}`;
         const cached = this.packCache.get(cacheKey);
         if (cached) return cached;
         const rng = new Rng([this.seed, 'packs', state.ante, state.blind, state.rerolls]);
@@ -221,7 +251,7 @@ export class SeedWorld {
             const count = rng.range(info.picks[0], info.picks[1]);
             const cards: Array<PackCard> = [];
             for (let c = 0; c < count; c++) {
-                cards.push(this.rollPackCard(rng, kind, state));
+                cards.push(this.rollPackCard(rng, kind, state, focus));
             }
             offers.push({
                 slot: i,
@@ -235,7 +265,7 @@ export class SeedWorld {
         return offers;
     }
 
-    private rollPackCard(rng: Rng, kind: PackKind, state: GameState): PackCard {
+    private rollPackCard(rng: Rng, kind: PackKind, state: GameState, focus: PackCard['synergy'] | null): PackCard {
         switch (kind) {
             case 'buffoon': {
                 const luck = 0.35;
@@ -247,6 +277,11 @@ export class SeedWorld {
                 return { label: levels === 2 ? 'Hand level +2' : 'Hand level +1', handLevels: levels };
             }
             case 'arcana': {
+                if (focus && rng.chance(0.5)) {
+                    const copies = rng.range(1, 3);
+                    const offer = planOffers(state, focus, [copies])[0];
+                    return { label: offer.label, deckBonus: copies, cards: copies, profile: offer.profile, synergy: offer.synergy };
+                }
                 if (rng.chance(0.4)) {
                     return { label: 'Tarot: money', money: rng.range(4, 8) };
                 }
@@ -254,12 +289,29 @@ export class SeedWorld {
                 return { label: `Tarot: +${boost} power`, powerBoost: boost };
             }
             case 'standard': {
+                // A committed deck sees the card-copying tarots it is hunting for.
+                if (focus && rng.chance(0.66)) {
+                    const copies = rng.range(2, 4);
+                    const offer = planOffers(state, focus, [copies])[0];
+                    return { label: offer.label, deckBonus: copies, cards: copies, profile: offer.profile, synergy: offer.synergy };
+                }
                 const cards = rng.range(2, 4);
                 return { label: `Deck +${cards} cards`, deckBonus: cards, cards };
             }
             case 'spectral': {
                 if (rng.chance(0.16)) {
                     return { label: 'Legendary Joker', joker: rng.pick(JOKERS_BY_RARITY.legendary), edition: 'base' };
+                }
+                if (focus && rng.chance(0.4)) {
+                    const copies = rng.range(2, 4);
+                    const offer = planOffers(state, focus, [copies])[0];
+                    return {
+                        label: `Cryptid: ${copies} more`,
+                        deckBonus: copies,
+                        cards: copies,
+                        profile: offer.profile,
+                        synergy: offer.synergy,
+                    };
                 }
                 const roll = rng.float();
                 if (roll < 0.4) return { label: 'Spectral: money', money: rng.range(8, 16) };

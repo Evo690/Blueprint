@@ -19,6 +19,91 @@ export type JokerTrait =
     | 'variance'
     | 'utility';
 
+/**
+ * A build plan ("what this deck is actually good at"). Real Balatro runs are
+ * won by concentrating the deck on one shape and stacking jokers that read that
+ * shape - Kings behind a Baron, face cards behind Sock and Buskin, one suit
+ * behind the suit jokers. The engine models that concentration explicitly.
+ */
+export type Archetype = 'king' | 'queen' | 'face' | 'suit' | 'even' | 'odd';
+
+export interface ArchetypeInfo {
+    readonly id: Archetype;
+    /** display name of the build */
+    readonly label: string;
+    /** what the anchor joker does with these cards */
+    readonly reads: string;
+    /** the plan, in one line */
+    readonly plan: string;
+    /** how many matching cards a finished deck wants */
+    readonly target: number;
+    /** what a card of this shape is called */
+    readonly card: string;
+    /**
+     * How much each matching card is worth. Face cards start 12-deep in a
+     * standard deck, Kings only 4-deep, so a King build pays more per copy -
+     * that is why "find the Baron, start duplicating Kings" is a real plan.
+     */
+    readonly efficiency: number;
+}
+
+export const ARCHETYPES: Record<Archetype, ArchetypeInfo> = {
+    king: {
+        id: 'king',
+        efficiency: 1.35,
+        label: 'King build',
+        reads: 'xmult per King held in hand',
+        plan: 'duplicate Kings until half the deck is royalty',
+        target: 16,
+        card: 'King',
+    },
+    queen: {
+        id: 'queen',
+        efficiency: 1.3,
+        label: 'Queen build',
+        reads: 'Queen-held multipliers',
+        plan: 'turn the deck into Queens',
+        target: 16,
+        card: 'Queen',
+    },
+    face: {
+        id: 'face',
+        efficiency: 0.85,
+        label: 'Face-card build',
+        reads: 'retriggers and x2 on every face card',
+        plan: 'flood the deck with face cards',
+        target: 20,
+        card: 'face card',
+    },
+    suit: {
+        id: 'suit',
+        efficiency: 1.05,
+        label: 'Suit build',
+        reads: 'mult per card of its suit',
+        plan: 'collapse the deck into one suit and play flushes',
+        target: 26,
+        card: 'card of the suit',
+    },
+    even: {
+        id: 'even',
+        efficiency: 0.95,
+        label: 'Even build',
+        reads: 'mult on even ranks (2 4 6 8 10)',
+        plan: 'keep the deck on even ranks',
+        target: 20,
+        card: 'even card',
+    },
+    odd: {
+        id: 'odd',
+        efficiency: 0.95,
+        label: 'Odd build',
+        reads: 'chips on odd ranks (3 5 7 9 + Aces)',
+        plan: 'keep the deck on odd ranks',
+        target: 16,
+        card: 'odd card',
+    },
+};
+
 export interface JokerDef {
     readonly name: string;
     readonly rarity: Rarity;
@@ -26,34 +111,39 @@ export interface JokerDef {
     readonly traits: ReadonlyArray<JokerTrait>;
     /** base shop price before edition/rarity adjustments */
     readonly cost: number;
+    /** the build this joker wants you to commit to, if any */
+    readonly synergy?: Archetype;
 }
 
 const c = (
     name: string,
     power: number,
     traits: Array<JokerTrait>,
-    cost = 5
-): JokerDef => ({ name, rarity: 'common', power, traits, cost });
+    cost = 5,
+    synergy?: Archetype
+): JokerDef => ({ name, rarity: 'common', power, traits, cost, synergy });
 const u = (
     name: string,
     power: number,
     traits: Array<JokerTrait>,
-    cost = 7
-): JokerDef => ({ name, rarity: 'uncommon', power, traits, cost });
+    cost = 7,
+    synergy?: Archetype
+): JokerDef => ({ name, rarity: 'uncommon', power, traits, cost, synergy });
 const r = (
     name: string,
     power: number,
     traits: Array<JokerTrait>,
-    cost = 10
-): JokerDef => ({ name, rarity: 'rare', power, traits, cost });
+    cost = 10,
+    synergy?: Archetype
+): JokerDef => ({ name, rarity: 'rare', power, traits, cost, synergy });
 
 export const JOKERS: ReadonlyArray<JokerDef> = [
     // ---- common -------------------------------------------------------------
     c('Joker', 5, ['mult']),
-    c('Greedy Joker', 5, ['mult']),
-    c('Lusty Joker', 5, ['mult']),
-    c('Wrathful Joker', 5, ['mult']),
-    c('Gluttonous Joker', 5, ['mult']),
+    c('Greedy Joker', 5, ['mult'], 5, 'suit'),
+    c('Lusty Joker', 5, ['mult'], 5, 'suit'),
+    c('Wrathful Joker', 5, ['mult'], 5, 'suit'),
+    c('Gluttonous Joker', 5, ['mult'], 5, 'suit'),
     c('Jolly Joker', 5, ['mult'], 4),
     c('Zany Joker', 5, ['mult'], 4),
     c('Mad Joker', 5, ['mult'], 4),
@@ -70,10 +160,15 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
     c('8 Ball', 5, ['deck'], 5),
     c('Misprint', 8, ['variance'], 4),
     c('Raised Fist', 5, ['variance'], 5),
-    c('Scary Face', 6, ['chips'], 4),
+    c('Scary Face', 6, ['chips'], 4, 'face'),
+    c('Smiley Face', 6, ['mult'], 5, 'face'),
+    c('Shoot the Moon', 6, ['mult'], 5, 'queen'),
+    c('Arrowhead', 6, ['chips'], 5, 'suit'),
+    c('Onyx', 6, ['mult'], 5, 'suit'),
+    c('Rough Gem', 6, ['econ', 'chips'], 5, 'suit'),
     c('Abstract Joker', 8, ['mult'], 5),
-    c('Even Steven', 6, ['mult'], 5),
-    c('Odd Todd', 6, ['chips'], 5),
+    c('Even Steven', 6, ['mult'], 5, 'even'),
+    c('Odd Todd', 6, ['chips'], 5, 'odd'),
     c('Scholar', 5, ['chips'], 5),
     c('Supernova', 9, ['scaling', 'mult'], 5),
     c('Ride the Bus', 9, ['scaling', 'mult'], 6),
@@ -90,6 +185,7 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
     c('Delayed Gratification', 5, ['econ'], 4),
     c('Chaos the Clown', 4, ['utility'], 4),
     c('Marble Joker', 6, ['deck'], 6),
+    c('Bloodstone', 8, ['variance', 'mult'], 6, 'suit'),
     c('Splash', 5, ['retrigger'], 5),
     c('Mr. Bones', 5, ['utility'], 5),
 
@@ -102,15 +198,17 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
     u('The Order', 13, ['xmult'], 8),
     u('The Tribe', 13, ['xmult'], 8),
     u('Vampire', 12, ['xmult', 'scaling'], 8),
-    u('Baron', 12, ['xmult'], 8),
+    u('Baron', 12, ['xmult'], 8, 'king'),
+    u('The Idol', 13, ['xmult'], 8, 'king'),
+    u('Photograph', 9, ['mult'], 7, 'face'),
     u('Campfire', 12, ['xmult', 'scaling'], 9),
     u('Obelisk', 12, ['xmult', 'scaling'], 9),
-    u('Ancient Joker', 12, ['xmult'], 8),
+    u('Ancient Joker', 12, ['xmult'], 8, 'suit'),
     u('Hologram', 11, ['xmult', 'scaling'], 8),
-    u('Baseball Card', 10, ['retrigger'], 8),
+    u('Baseball Card', 10, ['retrigger'], 8, 'face'),
     u('Hiker', 11, ['scaling', 'chips'], 8),
-    u('Sock and Buskin', 10, ['retrigger'], 8),
-    u('Hanging Chad', 9, ['retrigger'], 7),
+    u('Sock and Buskin', 10, ['retrigger'], 8, 'face'),
+    u('Hanging Chad', 9, ['retrigger'], 7, 'face'),
     u('Midas Mask', 8, ['econ'], 7),
     u('Rocket', 8, ['econ', 'scaling'], 6),
     u("To Do List", 9, ['mult'], 7),
@@ -125,7 +223,7 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
     r('Wee Joker', 11, ['scaling', 'chips'], 12),
     r('Hit the Road', 12, ['scaling', 'xmult'], 12),
     r('Stuntman', 12, ['chips'], 12),
-    r('Invisible Joker', 10, ['retrigger'], 12),
+    r('Invisible Joker', 10, ['retrigger'], 12, 'face'),
     r('Drivers License', 13, ['scaling', 'xmult'], 13),
     r('Burnt Joker', 11, ['scaling', 'mult'], 12),
     r('Caino', 14, ['xmult'], 14),
@@ -144,6 +242,7 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
         power: 24,
         traits: ['xmult', 'retrigger'],
         cost: 20,
+        synergy: 'face',
     },
     {
         name: 'Canio',
@@ -151,6 +250,7 @@ export const JOKERS: ReadonlyArray<JokerDef> = [
         power: 23,
         traits: ['xmult', 'scaling'],
         cost: 20,
+        synergy: 'face',
     },
     {
         name: 'Yorick',
