@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#08090d" />
+  <title>RouteLab — Balatro route engine</title>
+  <meta name="description"
+    content="Enter a Balatro seed and let a chess-style engine search the run: every blind, every shop, every skip — scored and ranked." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff4d6d'/%3E%3Cpath d='M8 24V8h4v12h8v4H8z' fill='%230b0c10'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <div class="bg-aurora" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div class="brand-text">
+        <h1>Route<span>Lab</span></h1>
+        <p>chess-grade route search for Balatro seeds</p>
+      </div>
+    </div>
+
+    <form class="seedbar" id="seed-form" autocomplete="off">
+      <label class="field seed-field">
+        <span class="field-label">SEED</span>
+        <div class="seed-input-wrap">
+          <input id="seed-input" name="seed" value="7LB9A1C" spellcheck="false" maxlength="12"
+            aria-label="Balatro seed" />
+          <button type="button" class="icon-btn" id="dice-btn" title="Random seed" aria-label="Random seed">⤨</button>
+        </div>
+      </label>
+      <label class="field">
+        <span class="field-label">DECK</span>
+        <select id="deck-select" aria-label="Deck"></select>
+      </label>
+      <label class="field">
+        <span class="field-label">STAKE</span>
+        <select id="stake-select" aria-label="Stake"></select>
+      </label>
+      <button type="submit" class="btn-primary" id="analyze-btn">
+        <span class="btn-icon" aria-hidden="true">▶</span>
+        <span class="btn-text">Analyze route</span>
+        <span class="stale-dot" id="stale-dot" title="Settings changed — re-run analysis"></span>
+      </button>
+    </form>
+  </header>
+
+  <main class="layout">
+    <!-- LEFT RAIL -->
+    <aside class="rail rail-left">
+      <section class="panel eval-panel">
+        <div class="panel-head">
+          <h2>Engine eval</h2>
+          <span class="tag-pill" id="eval-state">idle</span>
+        </div>
+        <div class="eval-readout">
+          <div class="eval-number" id="eval-number">—</div>
+          <div class="eval-meta">
+            <div class="eval-label">ante margin</div>
+            <div class="eval-sub" id="eval-sub">run a seed to begin</div>
+          </div>
+        </div>
+        <div class="eval-bar" id="eval-bar" role="img" aria-label="Evaluation bar">
+          <div class="eval-bar-fill" id="eval-bar-fill"></div>
+          <div class="eval-bar-mid"></div>
+        </div>
+        <div class="eval-legend">
+          <span>−dead</span><span>coin-flip</span><span>+cruising</span>
+        </div>
+        <div class="eval-stats">
+          <div class="stat"><span class="stat-label">win chance</span><span class="stat-value" id="stat-win">—</span></div>
+          <div class="stat"><span class="stat-label">projected</span><span class="stat-value" id="stat-projection">—</span></div>
+          <div class="stat"><span class="stat-label">line ends</span><span class="stat-value" id="stat-end">—</span></div>
+        </div>
+      </section>
+
+      <section class="panel settings-panel">
+        <div class="panel-head">
+          <h2>Search depth</h2>
+          <span class="depth-badge" id="depth-badge">—</span>
+        </div>
+        <label class="slider-row">
+          <span class="slider-label">Depth <em id="depth-val">10</em></span>
+          <input type="range" id="depth-input" min="4" max="18" step="1" value="10" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-label">Beam width <em id="width-val">3</em></span>
+          <input type="range" id="width-input" min="2" max="5" step="1" value="3" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-label">Worlds sampled <em id="samples-val">3</em></span>
+          <input type="range" id="samples-input" min="1" max="6" step="1" value="3" />
+        </label>
+        <label class="slider-row">
+          <span class="slider-label">Think time <em id="budget-val">2.5s</em></span>
+          <input type="range" id="budget-input" min="500" max="6000" step="250" value="2500" />
+        </label>
+        <p class="settings-note">Deeper searches see further into the run; worlds sample the draws and booster packs.</p>
+      </section>
+
+      <section class="panel stats-panel">
+        <div class="panel-head">
+          <h2>Search stats</h2>
+          <span class="thinking-dot" id="thinking-dot" aria-hidden="true"></span>
+        </div>
+        <div class="stats-grid">
+          <div><span class="stat-label">nodes</span><span class="stat-value" id="stats-nodes">—</span></div>
+          <div><span class="stat-label">nps</span><span class="stat-value" id="stats-nps">—</span></div>
+          <div><span class="stat-label">evals</span><span class="stat-value" id="stats-evals">—</span></div>
+          <div><span class="stat-label">time</span><span class="stat-value" id="stats-time">—</span></div>
+        </div>
+      </section>
+
+      <section class="panel terminal-panel">
+        <div class="panel-head">
+          <h2>Engine output</h2>
+          <button class="ghost-btn" id="clear-log" type="button">clear</button>
+        </div>
+        <pre class="terminal" id="terminal" aria-live="polite"></pre>
+      </section>
+    </aside>
+
+    <!-- CENTER -->
+    <section class="center">
+      <section class="panel map-panel">
+        <div class="panel-head">
+          <h2>Route map</h2>
+          <div class="map-legend">
+            <span><i class="dot dot-play"></i>played</span>
+            <span><i class="dot dot-skip"></i>skipped</span>
+            <span><i class="dot dot-shop"></i>shop</span>
+            <span><i class="dot dot-dead"></i>died</span>
+          </div>
+        </div>
+        <div class="map-wrap">
+          <div id="map" class="map"></div>
+          <div class="map-tooltip" id="map-tooltip" hidden></div>
+        </div>
+        <div class="map-foot">
+          <div class="eval-spark" id="eval-spark" aria-hidden="true"></div>
+          <div class="map-caption" id="map-caption">Enter a seed to map its route.</div>
+        </div>
+      </section>
+
+      <section class="panel line-panel">
+        <div class="panel-head">
+          <h2>Principal variation</h2>
+          <div class="line-actions">
+            <span class="line-badge" id="line-badge">best line</span>
+            <button class="ghost-btn" id="copy-line" type="button">copy</button>
+          </div>
+        </div>
+        <div class="timeline" id="timeline">
+          <div class="empty-state">The engine's best line appears here, move by move.</div>
+        </div>
+      </section>
+
+      <section class="panel rolls-panel">
+        <div class="panel-head">
+          <h2>What the seed rolled</h2>
+          <span class="muted" id="rolls-count"></span>
+        </div>
+        <div class="rolls" id="rolls">
+          <div class="empty-state">Shops, tags, boss blinds and pack hits along the line.</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- RIGHT RAIL -->
+    <aside class="rail rail-right">
+      <section class="panel candidates-panel">
+        <div class="panel-head">
+          <h2>Candidate moves</h2>
+          <span class="muted">root</span>
+        </div>
+        <div id="candidates" class="candidates">
+          <div class="empty-state">Every first decision, scored by search.</div>
+        </div>
+      </section>
+
+      <section class="panel forks-panel">
+        <div class="panel-head">
+          <h2>Forks along the line</h2>
+          <span class="muted">what else it considered</span>
+        </div>
+        <div id="forks" class="forks">
+          <div class="empty-state">Each decision the engine weighed, with the runner-up.</div>
+        </div>
+      </section>
+
+      <section class="panel inspector-panel">
+        <div class="panel-head">
+          <h2>Inspector</h2>
+          <span class="muted" id="inspector-where">nothing selected</span>
+        </div>
+        <div id="inspector" class="inspector">
+          <div class="empty-state">Click any node on the map or any move in the line.</div>
+        </div>
+      </section>
+
+      <section class="panel manifest-panel">
+        <div class="panel-head">
+          <h2>Seed manifest</h2>
+          <span class="muted">fixed by seed</span>
+        </div>
+        <div id="manifest" class="manifest">
+          <div class="empty-state">Boss blinds, vouchers and skip tags for all 8 antes.</div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="foot">
+    <span><strong>RouteLab</strong> models the run economy — blinds, shops, tags, bosses, packs, draws — then searches it
+      with expectimax + alpha-beta over sampled worlds.</span>
+    <span class="foot-hint">Seed fixes the terrain. Draws and packs are the luck the engine rolls against.</span>
+  </footer>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+
+</html>
