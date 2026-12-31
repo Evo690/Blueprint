@@ -10,13 +10,16 @@ import type { EngineConfig, EngineResult, Goal } from '../../src/modules/routeEn
 
 export type Effort = 'fast' | 'balanced' | 'deep';
 
+/** Nothing above a minute and a half of search - deep is the ceiling, not a suggestion to idle. */
+export const MAX_TIME_BUDGET_MS = 90_000;
+
 export const EFFORT_PRESETS: Record<
     Effort,
     { breadth: number; rollouts: number; budget: number; selectiveRoots: number; branches: number }
 > = {
-    fast: { breadth: 4, rollouts: 3, budget: 1500, selectiveRoots: 2, branches: 2 },
-    balanced: { breadth: 6, rollouts: 5, budget: 4000, selectiveRoots: 3, branches: 3 },
-    deep: { breadth: 9, rollouts: 8, budget: 12000, selectiveRoots: 4, branches: 4 },
+    fast: { breadth: 4, rollouts: 3, budget: 10000, selectiveRoots: 2, branches: 2 },
+    balanced: { breadth: 6, rollouts: 5, budget: 30000, selectiveRoots: 3, branches: 3 },
+    deep: { breadth: 9, rollouts: 8, budget: 90000, selectiveRoots: 4, branches: 4 },
 };
 
 export interface CliOptions {
@@ -102,7 +105,7 @@ export function parseArgs(argv: Array<string>): CliOptions {
                 break;
             }
             case '--time':
-                options.budget = clampInt(Number(readValue(i, arg)), 200, 120000, arg);
+                options.budget = clampInt(Number(readValue(i, arg)), 200, MAX_TIME_BUDGET_MS, arg);
                 i++;
                 break;
             case '--breadth':
@@ -181,7 +184,7 @@ Options
       --ante <n>         antes to plan, 2-12 (default 8)
   -g, --goal <goal>      survive | score | naneinf | size (default survive)
       --effort <level>   fast | balanced | deep (default balanced)
-      --time <ms>        hard search budget, overrides effort
+      --time <ms>        search budget in ms (max 90000), overrides effort; effort presets are 10s / 30s / 90s
       --breadth <n>      routes kept per ply
       --rollouts <n>     random playouts per candidate
       --selective <n>    promising openings to re-search deeper (0 disables)
@@ -234,7 +237,7 @@ export function formatReport(result: EngineResult): string {
         `result    ${result.outcome.toUpperCase()} · reached ante ${result.reachedAnte} · highest ante ${result.highestAnte} · ${result.pv.length} decisions · ${result.verdict}`
     );
     lines.push(
-        `search    depth ${result.stats.depth} · sel-depth ${result.stats.selectiveDepth} · ${result.stats.nodes.toLocaleString()} nodes · ${result.stats.rollouts.toLocaleString()} playouts · ${result.stats.ttHits.toLocaleString()} tt hits · ${result.stats.elapsedMs} ms · ${result.stats.nodesPerSecond.toLocaleString()} n/s`
+        `search    depth ${result.stats.depth} · sel-depth ${result.stats.selectiveDepth} · ${result.stats.nodes.toLocaleString()} nodes · ${result.stats.rollouts.toLocaleString()} playouts · ${result.stats.ttHits.toLocaleString()} tt hits · ${result.stats.elapsedMs} ms of ${result.config.timeBudgetMs.toLocaleString()} ms budget · ${result.stats.nodesPerSecond.toLocaleString()} n/s`
     );
     lines.push(`goal      ${metrics.headline}`);
     lines.push(

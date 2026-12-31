@@ -123,6 +123,17 @@ curve over the run, the selective-deepening table, six raw random playouts, and 
 depth, sel-depth, nodes, playouts, transposition hits and nodes/second. The page runs the search in a
 Web Worker (falling back to the main thread) and streams progress while the beam deepens.
 
+### Routes always finish
+
+A search that runs out of clock must not hand back a half-played run. If the budget expires before the
+line reaches the final ante, a cheap deterministic lookahead plays the rest of the route out, so the
+plan you are shown always ends at the last blind - cleared, or dead on it. `unfinished` is not a
+result the engine reports.
+
+Budgets are generous - effort presets are 10 s / 30 s / 90 s and `--time` goes up to 90 s - and any
+clock left over after the beam converges goes into widening the search rather than idling. The report
+always prints how much of the budget was actually spent.
+
 Scoring is a planning model over Blueprint's card pools, not a dump of the in-game RNG.
 
 ## Standalone engine builds
