@@ -5,6 +5,11 @@ import path from 'path'
 export default defineConfig({
   plugins: [react()],
   base: process?.env?.BASE_PATH || '/Blueprint/',
+  server: {
+    host: '0.0.0.0',
+    // Sandbox previews are served through e2b.app proxy hosts.
+    allowedHosts: ['.e2b.app', 'localhost', '127.0.0.1'],
+  },
   resolve: {
     alias: [
       // Mock Next.js navigation imports that nextstepjs might try to access
