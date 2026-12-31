@@ -182,6 +182,55 @@ function cardValue(card: PackCard, state?: GameState): number {
 // to reach ante 8 while still letting the route make real economic choices.
 // ---------------------------------------------------------------------------
 
+/**
+ * Model the opening when the plan starts mid-run ("branch from ante 5"). The
+ * early antes still happened, so the branch needs a believable position to start
+ * from - a short survival beam plays them out deterministically instead of
+ * handing the search a fresh deck.
+ */
+export function preludeState(world: SeedWorld, startAnte: number, budgetMs = 500): GameState {
+    const target = Math.max(1, Math.min(startAnte, world.config.maxAnte));
+    const root = initialState(world);
+    if (target <= 1) return root;
+
+    const started = now();
+    const ctx: SearchContext = {
+        world,
+        config: world.config,
+        goal: 'survive',
+        tt: new Map<string, number>(),
+        deadline: started + budgetMs,
+        nodes: 0,
+        rollouts: 0,
+        ttHits: 0,
+        linesExplored: 0,
+        collapsedAtAnte: null,
+        planBias: 0,
+        focusOverride: null,
+        highestAnte: 1,
+    };
+
+    const plies = (target - 1) * 3;
+    const result = beamSearch(
+        root,
+        plies,
+        Math.max(5, world.config.breadth),
+        Math.max(3, world.config.rollouts),
+        ctx
+    );
+    if (!result.best) return root;
+
+    // Never hand the search a dead position: fall back to the last live state
+    // along the prelude line, even if that is an earlier ante.
+    let cursor = root;
+    for (const move of result.best.moves) {
+        const next = applyMove(cursor, world, move);
+        if (next.dead) break;
+        cursor = next;
+    }
+    return cursor;
+}
+
 export function legalMoves(state: GameState, world: SeedWorld): Array<Move> {
     if (state.dead || state.completed || state.ante > world.config.maxAnte) return [];
 
@@ -651,6 +700,8 @@ interface SearchContext {
     planBias: number;
     /** the build the pursuit is chasing, even before the anchor joker shows up */
     focusOverride: Archetype | null;
+    /** highest ante any line in the search got to */
+    highestAnte: number;
 }
 
 const outOfTime = (ctx: SearchContext): boolean => now() > ctx.deadline;
@@ -689,6 +740,7 @@ function rolloutValue(state: GameState, ctx: SearchContext, rng: Rng, steps: num
         const moves = legalMoves(current, ctx.world);
         if (!moves.length) break;
         current = applyMove(current, ctx.world, moves[rng.int(moves.length)]);
+        if (current.ante > ctx.highestAnte) ctx.highestAnte = current.ante;
     }
     return goalObjective(current, ctx.world, ctx.goal);
 }
@@ -748,6 +800,7 @@ function beamSearch(
             for (const move of legalMoves(entry.state, ctx.world)) {
                 ctx.nodes += 1;
                 const child = applyMove(entry.state, ctx.world, move);
+                if (child.ante > ctx.highestAnte) ctx.highestAnte = child.ante;
                 const childKey = stateKey(child);
                 const staticValue = staticEvalOf(child, ctx);
                 const bias = ctx.planBias > 0 ? ctx.planBias * planAdvanceWeight(entry.state, child, ctx) : 0;
@@ -983,9 +1036,11 @@ export interface ThinkOptions {
 export function think(config: EngineConfig, options: ThinkOptions = {}): EngineResult {
     const started = now();
     const world = new SeedWorld(config);
-    const root = initialState(world);
+    const startAnte = Math.max(1, Math.min(config.startAnte ?? 1, config.maxAnte));
+    const preludeBudget = Math.min(1500, Math.max(400, config.timeBudgetMs * 0.22));
+    const root = startAnte > 1 ? preludeState(world, startAnte, preludeBudget) : initialState(world);
     const logs: Array<string> = [];
-    const maxPlies = config.maxAnte * 3;
+    const maxPlies = (config.maxAnte - root.ante + 1) * 3;
 
     const ctx: SearchContext = {
         world,
@@ -1000,7 +1055,14 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         collapsedAtAnte: null,
         planBias: 0,
         focusOverride: null,
+        highestAnte: root.ante,
     };
+
+    if (startAnte > 1) {
+        logs.push(
+            `branch: antes 1-${root.ante - 1} played out by a survival beam, planning from ante ${root.ante} · ${root.jokers.length} jokers · $${root.money} · deck ${root.deckSize}`
+        );
+    }
 
     const rootScore = staticEvalOf(root, ctx);
     let best: Line = {
@@ -1303,6 +1365,8 @@ export function think(config: EngineConfig, options: ThinkOptions = {}): EngineR
         randomLines,
         finalState: cursor,
         reachedAnte: cursor.ante,
+        startAnte: root.ante,
+        highestAnte: Math.max(ctx.highestAnte, cursor.ante),
         collapsedAtAnte: ctx.collapsedAtAnte,
         outcome: cursor.completed ? 'cleared' : cursor.dead ? 'died' : 'unfinished',
         verdict: verdictFor(finalEval.total),

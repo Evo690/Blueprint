@@ -24,6 +24,12 @@ export interface EngineConfig {
     goal: Goal;
     /** how many promising opening moves get a second, deeper search */
     selectiveRoots: number;
+    /**
+     * Which ante to start planning from. `1` plans the whole run; `5` models the
+     * opening greedily and then branches from the ante-5 position, which is what
+     * you need when the run is already in progress.
+     */
+    startAnte: number;
 }
 
 export interface OwnedJoker {
@@ -340,7 +346,12 @@ export interface EngineResult {
     /** random playouts sampled from the root, for the "it tried random things" panel */
     randomLines: Array<{ path: Array<string>; score: number }>;
     finalState: GameState;
+    /** ante the chosen line ended on */
     reachedAnte: number;
+    /** the ante the plan started from (config.startAnte) */
+    startAnte: number;
+    /** highest ante any explored line got to */
+    highestAnte: number;
     /** set when every continuation the engine tried loses from this point */
     collapsedAtAnte: number | null;
     outcome: 'cleared' | 'died' | 'unfinished';

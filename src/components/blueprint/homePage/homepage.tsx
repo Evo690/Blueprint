@@ -10,7 +10,7 @@ import {
 import {Button, Container, Paper, SimpleGrid, Space, Stack, Text, ThemeIcon, Title} from '@mantine/core';
 import React from "react";
 import {QuickAnalyze} from "../../SeedInputAutoComplete.tsx";
-import {useCardStore} from "../../../modules/state/store.ts";
+import { enginePageHref } from "../../../modules/engineLink.ts";
 import classes from './Homepage.module.css';
 import HeroClasses from "./Hero.module.css"
 import type {
@@ -81,7 +81,6 @@ export function Feature({icon: Icon, title, description}: FeatureProps) {
 }
 
 function HeroText() {
-    const setViewMode = useCardStore(state => state.setViewMode);
     return (
         <Container fluid mb={'xl'}>
             <div className={HeroClasses.inner}>
@@ -106,11 +105,12 @@ function HeroText() {
                         <QuickAnalyze/>
                         <Button
                             variant="light"
-                            color="teal"
+                            color="grape"
                             leftSection={<IconRoute size={18} />}
-                            onClick={() => setViewMode('engine')}
+                            component="a"
+                            href={enginePageHref()}
                         >
-                            Try the Route Engine
+                            Open the Route Engine
                         </Button>
                         <Text ta={'right'} fz={'sm'} c={'dimmed'}>
                             Want to search for seeds instead ?

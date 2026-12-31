@@ -35,7 +35,6 @@ import HomePage from "../homePage/homepage.tsx";
 import Index from "../textView";
 import Simple from "../simpleView/simple.tsx";
 import SnapshotModal from "../snapshotView/SnapshotView.tsx";
-import { RouteEngine } from "../engineView/RouteEngine.tsx";
 import { useSeedResultsContainer } from "../../../modules/state/analysisResultProvider.tsx";
 import { useDownloadSeedResults } from "../../../modules/state/downloadProvider.tsx";
 import { useShopQueue } from "../../../modules/state/shopQueueProvider.tsx";
@@ -562,8 +561,7 @@ function Main() {
     const viewMode = useCardStore(state => state.applicationState.viewMode);
     return (
         <AppShell.Main>
-            {viewMode === 'engine' && <RouteEngine />}
-            {!SeedResults && viewMode !== 'engine' && <HomePage />}
+            {!SeedResults && <HomePage />}
             {SeedResults && viewMode === 'blueprint' && <SeedExplorer />}
             {SeedResults && viewMode === 'text' && <Index />}
             {SeedResults && viewMode === 'simple' && <Simple />}

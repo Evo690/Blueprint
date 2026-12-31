@@ -14,7 +14,10 @@
 
 ## Route Engine
 
-The **Engine** tab plans a whole run from a seed, the way a chess engine plans a game.
+The route engine lives on its own page - `engine/index.html`, no site chrome, no build step for the
+page itself. Open it from the **Route Engine** button in the sidebar (or `/engine/index.html`), drop
+the engine bundle onto it (`npm run engine:web` produces `public/engine/route-engine.web.mjs`,
+and the bundled copy loads automatically), type a seed and let it plan.
 
 * Type a seed and the engine builds a deterministic route space from it: shops, booster packs,
   tags, vouchers, bosses, stakes and decks all resolve the same way every time.
@@ -26,7 +29,7 @@ The **Engine** tab plans a whole run from a seed, the way a chess engine plans a
 
 ### Goals
 
-The engine searches *toward* something. Pick the goal in the Engine tab:
+The engine searches *toward* something. Pick the goal on the page:
 
 | goal | what it optimises |
 | --- | --- |
@@ -63,6 +66,22 @@ seed HOTEL66 · King build
 Once a plan exists the engine spends what is left of its clock following it: a plan-biased beam
 search chases the build deeper than the main line and is adopted when it wins.
 
+### Branching mid-run (from ante 5, 6, 7, ...)
+
+You usually need the engine when the run is already going. **Branch from ante** plays the opening
+with a short survival beam and hands that position to the search, so the plan starts at ante 5 (or
+6, 7, ...) instead of replaying the first four antes:
+
+```
+seed HOTEL66 --from 6
+branch    from ante 6 (opening simulated) · highest ante reached 8
+result    CLEARED · reached ante 8 · highest ante 8 · 9 decisions
+```
+
+The page (and the CLI, and the JSON) always reports the **highest ante reached**, so you can see at a
+glance how far the route actually got - shown as a big figure plus an ante ladder A1..A8 with the
+branch point marked.
+
 ### Selective deepening
 
 After the main iterative-deepening pass, the opening moves that are still within striking distance
@@ -77,10 +96,19 @@ made, what the composition is currently worth (and its ceiling), and what to buy
 The output mirrors a chess engine readout: an eval bar and score, the principal variation (the best
 route, decision by decision), a candidate move table with win percentages and score deltas, the eval
 curve over the run, the selective-deepening table, six raw random playouts, and a search log with
-depth, sel-depth, nodes, playouts, transposition hits and nodes/second. Everything runs in a Web
-Worker, so the UI keeps streaming while the beam deepens.
+depth, sel-depth, nodes, playouts, transposition hits and nodes/second. The page runs the search in a
+Web Worker (falling back to the main thread) and streams progress while the beam deepens.
 
 Scoring is a planning model over Blueprint's card pools, not a dump of the in-game RNG.
+
+## Standalone engine builds
+
+```bash
+npm run engine:web     # browser bundle for the standalone page -> public/engine/route-engine.web.mjs
+npm run engine:build   # node bundle for the CLI            -> engine/dist/route-engine.mjs
+```
+
+The page auto-loads `public/engine/route-engine.web.mjs`; drop any other build onto it to swap.
 
 ## Standalone engine (headless)
 
@@ -106,7 +134,7 @@ Files:
 
 * `src/modules/routeEngine/` - RNG, content tables, world generation, build plans, evaluation and the search
 * `src/modules/routeEngine/build.ts` - deck composition, build detection and the plan a route is running
-* `src/components/blueprint/engineView/` - the dark-mode UI
-* `engine/` - standalone CLI (`cli.ts` entry, `cli/report.ts` parsing + formatting)
-* `___tests___/routeEngine.spec.ts` - determinism, goals, selective deepening, CLI and formatting tests
+* `public/engine/index.html` - the standalone dark-mode page (drag and drop the engine bundle onto it)
+* `engine/` - entries and CLIs: `web.ts` (browser bundle), `cli.ts` + `cli/report.ts` (terminal)
+* `___tests___/routeEngine.spec.ts` - determinism, goals, build plans, mid-run branching, selective deepening, CLI, page and formatting tests
 

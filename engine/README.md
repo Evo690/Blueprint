@@ -10,6 +10,28 @@ npm run engine -- --seed 2K9H9HN --goal size --ante 6
 npm run engine -- --seed AAAAAAAA --json > route.json
 ```
 
+## Branching mid-run
+
+Plan only the rest of the run instead of replaying the opening - useful when you are already at ante
+5, 6 or 7:
+
+```bash
+npm run engine -- --seed HOTEL66 --from 6 --goal score
+```
+
+The opening is played out by a short survival beam, then the search branches from that position. The
+report always prints both the ante the plan ended on and the highest ante any line reached.
+
+## Browser bundle
+
+```bash
+npm run engine:web   # -> public/engine/route-engine.web.mjs
+```
+
+`engine/web.ts` is the browser entry point (same engine, exported for the standalone page at
+`public/engine/index.html`). The page imports that bundle automatically and also accepts a bundle you
+drag and drop onto it.
+
 ## Build a single file
 
 ```bash
@@ -33,6 +55,7 @@ node engine/dist/route-engine.mjs --seed BLUEPRINT --goal score --effort fast
 | `--breadth` | effort | routes kept per ply |
 | `--rollouts` | effort | random playouts per candidate move |
 | `--selective` | effort | promising openings to re-search deeper (`0` disables) |
+| `--from <ante>` | `1` | branch mid-run: model the opening, plan from this ante |
 | `--json` | off | raw `EngineResult` as JSON |
 | `-h`, `--help` | - | usage |
 

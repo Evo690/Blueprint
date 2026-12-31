@@ -9,7 +9,8 @@
     "preview": "vite preview --host",
     "engine": "vite-node engine/cli.ts",
     "engine:build": "esbuild engine/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=engine/dist/route-engine.mjs",
-    "engine:run": "node engine/dist/route-engine.mjs"
+    "engine:run": "node engine/dist/route-engine.mjs",
+    "engine:web": "esbuild engine/web.ts --bundle --format=esm --target=es2020 --minify --outfile=public/engine/route-engine.web.mjs"
   },
   "dependencies": {
     "@mantine/carousel": "8.2.8",

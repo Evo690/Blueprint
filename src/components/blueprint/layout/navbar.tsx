@@ -33,6 +33,7 @@ import {GaEvent} from "../../../modules/useGA.ts";
 import { DrawSimulatorModal } from "../../DrawSimulatorModal.tsx";
 import SeedInputAutoComplete from "../../SeedInputAutoComplete.tsx";
 import ShopWindowControls from "../../ShopWindowControls.tsx";
+import { enginePageHref } from "../../../modules/engineLink.ts";
 
 
 export default function NavBar() {
@@ -121,18 +122,21 @@ export default function NavBar() {
                                 </Group>
                             )
                         },
-                        {
-                            value: 'engine',
-                            label: (
-                                <Group gap="xs">
-                                    <IconRoute size={14} />
-                                    <Text>Engine</Text>
-                                </Group>
-                            )
-                        }
                     ]}
                     mb="sm"
                 />
+                <Button
+                    component="a"
+                    href={enginePageHref()}
+                    variant="light"
+                    color="grape"
+                    size="xs"
+                    fullWidth
+                    leftSection={<IconRoute size={14} />}
+                    mb="sm"
+                >
+                    Route Engine
+                </Button>
                 <Divider mb='md' />
                 <ShopWindowControls />
             </AppShell.Section>

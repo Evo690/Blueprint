@@ -30,6 +30,8 @@ export interface CliOptions {
     rollouts?: number;
     budget?: number;
     selectiveRoots?: number;
+    /** start the plan from this ante (branch mid-run) */
+    startAnte: number;
     json: boolean;
     help: boolean;
 }
@@ -44,6 +46,7 @@ export function parseArgs(argv: Array<string>): CliOptions {
         maxAnte: 8,
         goal: 'survive',
         effort: 'balanced',
+        startAnte: 1,
         json: false,
         help: false,
     };
@@ -111,6 +114,14 @@ export function parseArgs(argv: Array<string>): CliOptions {
                 options.selectiveRoots = clampInt(Number(readValue(i, arg)), 0, 8, arg);
                 i++;
                 break;
+            case '--from':
+            case '--branch': {
+                const from = clampInt(Number(readValue(i, arg)), 1, 12, arg);
+                options.startAnte = from;
+                options.maxAnte = Math.max(options.maxAnte, from + 1);
+                i++;
+                break;
+            }
             case '--json':
                 options.json = true;
                 break;
@@ -146,6 +157,7 @@ export function toConfig(options: CliOptions): EngineConfig {
         timeBudgetMs: options.budget ?? preset.budget,
         goal: options.goal,
         selectiveRoots: options.selectiveRoots ?? preset.selectiveRoots,
+        startAnte: Math.min(options.startAnte, options.maxAnte),
     };
 }
 
@@ -165,6 +177,7 @@ Options
       --breadth <n>      routes kept per ply
       --rollouts <n>     random playouts per candidate
       --selective <n>    promising openings to re-search deeper (0 disables)
+      --from <ante>      branch mid-run: simulate the opening, plan from this ante
       --json             print the raw result as JSON
   -h, --help             show this help
 
@@ -172,6 +185,7 @@ Examples
   npm run engine -- --seed BLUEPRINT --goal naneinf --effort deep
   npm run engine -- --seed 2K9H9HN --goal size --ante 6
   npm run engine -- --seed AAAAAAAA --json > route.json
+  npm run engine -- --seed BLUEPRINT --from 6 --goal score   # plan the late game only
 
 Goals
 ${GOALS.map(goal => `  ${goal.padEnd(8)} ${GOAL_LABELS[goal].blurb}`).join('\n')}
@@ -197,13 +211,18 @@ export function formatReport(result: EngineResult): string {
     lines.push(
         `goal ${goalLabel} · ${result.config.deck} · ${result.config.stake} · ${result.config.maxAnte} antes · ${result.config.breadth} lanes · ${result.config.rollouts} playouts`
     );
+    if (result.startAnte > 1) {
+        lines.push(
+            `branch    from ante ${result.startAnte} (opening simulated) · highest ante reached ${result.highestAnte}`
+        );
+    }
     lines.push(rule);
     lines.push(
         `objective ${fmt(result.scorePawns)}   positional ${fmt(result.evalPawns)}   peak ${formatScore(metrics.peakScore)} (10^${metrics.log10Peak.toFixed(2)})   deck ${metrics.deckSize} cards`
     );
     lines.push(`eval bar  [${bar(result.evalPawns, -8, 8, 24)}]  ${fmt(result.evalPawns)} (survival)`);
     lines.push(
-        `result    ${result.outcome.toUpperCase()} · ante ${result.reachedAnte} · ${result.pv.length} decisions · ${result.verdict}`
+        `result    ${result.outcome.toUpperCase()} · reached ante ${result.reachedAnte} · highest ante ${result.highestAnte} · ${result.pv.length} decisions · ${result.verdict}`
     );
     lines.push(
         `search    depth ${result.stats.depth} · sel-depth ${result.stats.selectiveDepth} · ${result.stats.nodes.toLocaleString()} nodes · ${result.stats.rollouts.toLocaleString()} playouts · ${result.stats.ttHits.toLocaleString()} tt hits · ${result.stats.elapsedMs} ms · ${result.stats.nodesPerSecond.toLocaleString()} n/s`

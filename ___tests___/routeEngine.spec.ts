@@ -154,6 +154,91 @@ describe('goals', () => {
     });
 });
 
+describe('mid-run branching', () => {
+    const branchConfig = (startAnte: number, overrides: Partial<EngineConfig> = {}): EngineConfig =>
+        baseConfig({ seed: 'HOTEL66', maxAnte: 8, breadth: 5, rollouts: 4, timeBudgetMs: 4000, startAnte, ...overrides });
+
+    test('a branch starts at the requested ante, not at ante 1', () => {
+        const full = think(branchConfig(1));
+        const branch = think(branchConfig(6));
+        expect(full.startAnte).toBe(1);
+        expect(full.pv[0].ante).toBe(1);
+        expect(branch.startAnte).toBeGreaterThanOrEqual(6);
+        expect(branch.pv[0].ante).toBe(branch.startAnte);
+        // the opening is not replayed: fewer decisions, but the same end of run
+        expect(branch.pv.length).toBeLessThan(full.pv.length);
+        expect(branch.config.maxAnte).toBe(8);
+        // the branch position is a real position: jokers/deck grew during the prelude
+        expect(branch.finalState.ante).toBeGreaterThanOrEqual(branch.startAnte);
+        expect(branch.finalState.deckSize).toBeGreaterThan(52);
+    }, 40000);
+
+    test('the branch carries a believable opening into the plan', () => {
+        const branch = think(branchConfig(5));
+        const root = branch.pv[0];
+        expect(root).toBeTruthy();
+        expect(branch.logs.some(line => line.startsWith('branch:'))).toBe(true);
+        // strength at the branch point is in the same units as the blind targets
+        expect(root.requirement).toBeGreaterThan(0);
+        expect(Number.isFinite(root.strength)).toBe(true);
+    }, 40000);
+
+    test('highest ante reached is reported and bounded', () => {
+        const result = think(branchConfig(4, { goal: 'survive' }));
+        expect(result.highestAnte).toBeGreaterThanOrEqual(result.startAnte);
+        expect(result.highestAnte).toBeLessThanOrEqual(result.config.maxAnte);
+        const deepestAnte = Math.max(...result.pv.map(step => step.ante), result.reachedAnte);
+        expect(result.highestAnte).toBeGreaterThanOrEqual(deepestAnte);
+        expect(result.anteSummaries.every(summary => summary.ante <= result.highestAnte)).toBe(true);
+    }, 40000);
+
+    test('a branch is deterministic per seed', () => {
+        const a = think(branchConfig(6));
+        const b = think(branchConfig(6));
+        expect(a.startAnte).toBe(b.startAnte);
+        expect(a.highestAnte).toBe(b.highestAnte);
+        expect(a.pv.map(step => step.label)).toEqual(b.pv.map(step => step.label));
+    }, 60000);
+});
+
+describe('standalone page', () => {
+    const pagePath = new URL('../public/engine/index.html', import.meta.url);
+    const bundlePath = new URL('../public/engine/route-engine.web.mjs', import.meta.url);
+
+    test('the page is a self-contained html file with the controls it needs', async () => {
+        const { readFile } = await import('node:fs/promises');
+        const html = await readFile(pagePath, 'utf8');
+        expect(html.startsWith('<!doctype html>')).toBe(true);
+        for (const id of ['seed', 'deck', 'stake', 'from-ante', 'to-ante', 'goal-seg', 'effort-seg', 'run', 'drop', 'file']) {
+            expect(html).toContain(`id="${id}"`);
+        }
+        // drag and drop of the engine bundle is wired up
+        expect(html).toContain("addEventListener('drop'");
+        expect(html).toContain('route-engine.web.mjs');
+        // it reports the highest ante it reached
+        expect(html).toContain('Highest ante reached');
+        // no build step needed for the page itself
+        expect(html).not.toContain('<script src=');
+    });
+
+    test('the shipped browser bundle exposes the engine api', async () => {
+        const { readFile } = await import('node:fs/promises');
+        const source = await readFile(bundlePath, 'utf8');
+        expect(source.length).toBeGreaterThan(10000);
+        expect(source).toContain('export');
+        const engine = (await import(bundlePath.href)) as typeof import('../engine/web');
+        expect(typeof engine.think).toBe('function');
+        expect(typeof engine.formatScore).toBe('function');
+        expect(engine.ENGINE_API).toBeGreaterThan(0);
+        const result = engine.think(
+            baseConfig({ seed: 'HOTEL66', maxAnte: 6, startAnte: 4, breadth: 3, rollouts: 2, timeBudgetMs: 900, selectiveRoots: 0 })
+        );
+        expect(result.startAnte).toBeGreaterThanOrEqual(4);
+        expect(result.highestAnte).toBeLessThanOrEqual(6);
+        expect(result.strategy.label.length).toBeGreaterThan(0);
+    }, 30000);
+});
+
 describe('build plans', () => {
     const baronState = (): { state: ReturnType<typeof initialState>; world: SeedWorld } => {
         const world = new SeedWorld(baseConfig());
@@ -286,12 +371,21 @@ describe('standalone CLI', () => {
         expect(() => parseArgs(['--ante'])).toThrow();
     });
 
+    test('parses the mid-run branch flag', () => {
+        const options = parseArgs(['--seed', 'HOTEL66', '--from', '6']);
+        expect(options.startAnte).toBe(6);
+        expect(options.maxAnte).toBeGreaterThanOrEqual(7);
+        expect(toConfig(options).startAnte).toBe(6);
+        expect(() => parseArgs(['--from'])).toThrow();
+    });
+
     test('renders a terminal report', () => {
         const result = run(['--seed', 'BLUEPRINT', '--goal', 'score', '--effort', 'fast', '--ante', '4']);
         expect(result.code).toBe(0);
         expect(result.output).toContain('Blueprint Route Engine');
         expect(result.output).toContain('ROUTE');
         expect(result.output).toContain('build');
+        expect(result.output).toContain('highest ante');
         expect(result.output).toContain('ROOT CANDIDATES');
         expect(result.output).toContain('Max score');
         expect(result.output).toMatch(/STRATEGY|build/);

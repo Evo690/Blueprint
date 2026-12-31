@@ -1,0 +1,798 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Blueprint Route Engine</title>
+<style>
+  :root {
+    --bg: #0a0c11;
+    --panel: #11151d;
+    --panel-2: #151b25;
+    --line: #222a38;
+    --line-soft: #1b2230;
+    --text: #e8ecf6;
+    --dim: #8b95ab;
+    --dim-2: #63708a;
+    --accent: #7c5cff;
+    --accent-soft: rgba(124, 92, 255, 0.16);
+    --good: #35d399;
+    --warn: #f3b743;
+    --bad: #ff6b81;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background-image: radial-gradient(900px 380px at 12% -10%, rgba(124, 92, 255, 0.18), transparent 60%),
+      radial-gradient(700px 320px at 88% 0%, rgba(53, 211, 153, 0.1), transparent 60%);
+    background-repeat: no-repeat;
+    min-height: 100vh;
+  }
+  a { color: var(--accent); }
+  code, .mono { font-family: var(--mono); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 20px 80px; }
+
+  /* ---------- header ---------- */
+  header.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.02em; }
+  .brand .mark {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .brand small { font-weight: 500; color: var(--dim-2); letter-spacing: 0.14em; text-transform: uppercase; font-size: 10px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    border: 1px solid var(--line); background: var(--panel);
+    border-radius: 999px; padding: 6px 12px; font-size: 12px; color: var(--dim);
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim-2); }
+  .pill.ok .dot { background: var(--good); box-shadow: 0 0 8px rgba(53, 211, 153, 0.8); }
+  .pill.bad .dot { background: var(--bad); }
+
+  /* ---------- drop zone ---------- */
+  .drop {
+    border: 1.5px dashed var(--line); border-radius: 14px; background: rgba(17, 21, 29, 0.6);
+    padding: 18px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop h2 { margin: 0 0 4px; font-size: 14px; }
+  .drop p { margin: 0; color: var(--dim); font-size: 12px; }
+  .drop .meta { color: var(--dim-2); font-size: 11px; margin-top: 4px; }
+
+  /* ---------- controls ---------- */
+  .card {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent), var(--panel);
+    border: 1px solid var(--line); border-radius: 14px; padding: 16px;
+  }
+  .controls { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; margin-bottom: 18px; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field > label { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim-2); font-weight: 700; }
+  input[type="text"], select {
+    appearance: none; width: 100%; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font: inherit; font-family: var(--mono);
+  }
+  input[type="text"]:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .seed-row { display: flex; gap: 8px; }
+  .seed-row input { flex: 1; }
+  .seg { display: flex; gap: 4px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
+  .seg button {
+    flex: 1; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 12px;
+    padding: 6px 4px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .btn {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+    border-radius: 9px; padding: 9px 14px; font: inherit; cursor: pointer; font-weight: 600;
+  }
+  .btn:hover { border-color: var(--dim-2); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:disabled, .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.ghost { background: transparent; font-weight: 500; color: var(--dim); }
+  .col-3 { grid-column: span 3; } .col-4 { grid-column: span 4; } .col-2 { grid-column: span 2; }
+  .col-6 { grid-column: span 6; } .col-12 { grid-column: span 12; }
+  .actions { display: flex; align-items: flex-end; gap: 8px; }
+
+  /* ---------- results ---------- */
+  #results { display: flex; flex-direction: column; gap: 16px; }
+  .hero { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; }
+  .verdict { font-size: 22px; font-weight: 700; margin: 6px 0 6px; letter-spacing: -0.01em; }
+  .chip {
+    display: inline-block; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 800;
+    padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
+  }
+  .chip.good { color: var(--good); border-color: rgba(53, 211, 153, 0.4); background: rgba(53, 211, 153, 0.1); }
+  .chip.bad { color: var(--bad); border-color: rgba(255, 107, 129, 0.4); background: rgba(255, 107, 129, 0.1); }
+  .chip.warn { color: var(--warn); border-color: rgba(243, 183, 67, 0.4); background: rgba(243, 183, 67, 0.1); }
+  .chip.plan { color: var(--accent); border-color: rgba(124, 92, 255, 0.45); background: var(--accent-soft); }
+  .big { font-family: var(--mono); font-size: 34px; font-weight: 700; line-height: 1.1; }
+  .sub { color: var(--dim); font-size: 12px; }
+
+  .bar { height: 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #9d7dff); }
+  .bar.good > span { background: linear-gradient(90deg, #1f9d76, var(--good)); }
+  .bar.warn > span { background: linear-gradient(90deg, #a97a1e, var(--warn)); }
+
+  .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; }
+  .stat { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 10px; }
+  .stat .k { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim-2); font-weight: 700; }
+  .stat .v { font-family: var(--mono); font-size: 13px; font-weight: 700; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  h3.section {
+    margin: 0 0 10px; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim-2);
+    display: flex; align-items: center; gap: 8px;
+  }
+  h3.section .line { flex: 1; height: 1px; background: var(--line); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim-2);
+    font-weight: 700; padding: 6px 8px; border-bottom: 1px solid var(--line);
+  }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+  td .muted { color: var(--dim); font-size: 11px; }
+  .pos { color: var(--good); } .neg { color: var(--bad); } .neutral { color: var(--dim); }
+
+  .ladder { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .rung {
+    font-family: var(--mono); font-size: 11px; padding: 5px 8px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--dim-2);
+  }
+  .rung.done { border-color: rgba(53, 211, 153, 0.45); background: rgba(53, 211, 153, 0.12); color: var(--good); }
+  .rung.last { border-color: rgba(243, 183, 67, 0.5); background: rgba(243, 183, 67, 0.12); color: var(--warn); }
+  .rung.start { box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
+
+  .plan-step { display: flex; gap: 10px; padding: 7px 9px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line-soft); }
+  .plan-step + .plan-step { margin-top: 6px; }
+  .plan-step .ante { font-family: var(--mono); font-size: 11px; color: var(--accent); font-weight: 700; min-width: 26px; }
+
+  details { border-top: 1px solid var(--line-soft); padding: 8px 0; }
+  details > summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+  pre.logs {
+    margin: 8px 0 0; padding: 12px; background: #0b0f16; border: 1px solid var(--line-soft); border-radius: 10px;
+    max-height: 320px; overflow: auto; font-family: var(--mono); font-size: 11px; color: var(--dim);
+    white-space: pre-wrap;
+  }
+  .empty { color: var(--dim); font-size: 13px; }
+  .thinking { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 13px; }
+  .spinner {
+    width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line);
+    border-top-color: var(--accent); animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 16px; font-size: 13px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+    opacity: 0; pointer-events: none; transition: opacity 0.2s ease; max-width: 90vw;
+  }
+  #toast.show { opacity: 1; }
+  @media (max-width: 900px) {
+    .hero, .grid-2 { grid-template-columns: 1fr; }
+    .col-3, .col-4, .col-2, .col-6 { grid-column: span 12; }
+    .drop { flex-direction: column; align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span class="mark"></span>
+      <span>Blueprint Route Engine <small>standalone</small></span>
+    </div>
+    <div id="engine-status" class="pill"><span class="dot"></span><span class="txt">no engine loaded</span></div>
+  </header>
+
+  <section id="drop" class="drop">
+    <div>
+      <h2>Drop the engine bundle here</h2>
+      <p>Drag <code>route-engine.web.mjs</code> onto this page, or pick it from disk.</p>
+      <p class="meta" id="drop-meta">build one with <code>npm run engine:web</code> · the bundled copy loads automatically when present</p>
+    </div>
+    <div class="actions">
+      <button class="btn" id="pick">Choose file…</button>
+      <input id="file" type="file" accept=".mjs,.js" hidden />
+    </div>
+  </section>
+
+  <section class="card controls">
+    <div class="field col-3">
+      <label for="seed">Seed</label>
+      <div class="seed-row">
+        <input id="seed" type="text" spellcheck="false" value="BLUEPRINT" />
+        <button class="btn ghost" id="random-seed" title="random seed">🎲</button>
+      </div>
+    </div>
+    <div class="field col-3">
+      <label for="deck">Deck</label>
+      <select id="deck">
+        <option>Red Deck</option><option>Blue Deck</option><option>Yellow Deck</option>
+        <option>Green Deck</option><option>Black Deck</option><option>Magic Deck</option>
+        <option>Nebula Deck</option><option>Ghost Deck</option><option>Abandoned Deck</option>
+        <option>Checkered Deck</option><option>Zodiac Deck</option><option>Painted Deck</option>
+        <option>Anaglyph Deck</option><option>Plasma Deck</option><option>Erratic Deck</option>
+      </select>
+    </div>
+    <div class="field col-2">
+      <label for="stake">Stake</label>
+      <select id="stake">
+        <option>White Stake</option><option>Red Stake</option><option>Green Stake</option>
+        <option>Black Stake</option><option>Blue Stake</option><option>Purple Stake</option>
+        <option>Orange Stake</option><option>Gold Stake</option>
+      </select>
+    </div>
+    <div class="field col-2">
+      <label for="from-ante">Branch from ante</label>
+      <select id="from-ante"></select>
+    </div>
+    <div class="field col-2">
+      <label for="to-ante">Plan to ante</label>
+      <select id="to-ante"></select>
+    </div>
+
+    <div class="field col-4">
+      <label>Goal</label>
+      <div class="seg" id="goal-seg"></div>
+    </div>
+    <div class="field col-3">
+      <label>Effort</label>
+      <div class="seg" id="effort-seg">
+        <button data-effort="fast">Fast</button>
+        <button data-effort="balanced">Balanced</button>
+        <button data-effort="deep">Deep</button>
+      </div>
+    </div>
+    <div class="field col-5">
+      <label>&nbsp;</label>
+      <div class="actions">
+        <button class="btn primary" id="run">Find best route</button>
+        <button class="btn" id="compare">Compare goals</button>
+        <button class="btn ghost" id="download-json">JSON</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="results"><p class="empty">Load the engine, pick a seed and run the search. Branching from a later ante plans the rest of the run from that position.</p></div>
+</div>
+
+<div id="toast"></div>
+
+<script type="module">
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
+const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+const GOALS = [
+  { id: 'survive', label: 'Survive', blurb: 'finish in the healthiest position' },
+  { id: 'score', label: 'Max score', blurb: 'biggest single-blind score' },
+  { id: 'naneinf', label: 'Naneinf', blurb: 'chase the score overflow' },
+  { id: 'size', label: 'Deck size', blurb: 'grow the deck while clearing' },
+];
+const EFFORT = {
+  fast:     { breadth: 4, rollouts: 3, budget: 1200, selective: 2 },
+  balanced: { breadth: 6, rollouts: 5, budget: 3500, selective: 3 },
+  deep:     { breadth: 9, rollouts: 8, budget: 8000, selective: 4 },
+};
+
+const state = {
+  engine: null,
+  moduleUrl: null,
+  source: '',
+  running: false,
+  result: null,
+  comparison: null,
+  progress: null,
+  goal: 'survive',
+  effort: 'balanced',
+  worker: null,
+  startedAt: 0,
+};
+
+/* ------------------------------------------------------------------ format */
+const fmt = (value) => {
+  if (state.engine && typeof state.engine.formatScore === 'function') return state.engine.formatScore(value);
+  if (!Number.isFinite(value)) return 'naneinf';
+  if (Math.abs(value) < 1000) return String(Math.round(value));
+  if (Math.abs(value) < 1e6) return Math.round(value).toLocaleString('en-US');
+  const exp = Math.floor(Math.log10(Math.abs(value)));
+  return `${(value / Math.pow(10, exp)).toFixed(2)}e${exp}`;
+};
+const fmtPawns = (v) => `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}`;
+const cls = (v) => (v > 0.05 ? 'pos' : v < -0.05 ? 'neg' : 'neutral');
+
+function toast(message, ms = 2600) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => node.classList.remove('show'), ms);
+}
+
+/* -------------------------------------------------------------- engine load */
+function setStatus(kind, text) {
+  const pill = $('#engine-status');
+  pill.className = `pill ${kind}`;
+  pill.querySelector('.txt').textContent = text;
+}
+
+async function loadEngine(url, label) {
+  const mod = await import(/* @vite-ignore */ url);
+  if (typeof mod.think !== 'function') throw new Error('that file does not export think() - build it with npm run engine:web');
+  state.engine = mod;
+  state.moduleUrl = new URL(url, location.href).href;
+  state.source = label;
+  setStatus('ok', `engine loaded · ${label}`);
+  $('#drop-meta').textContent = `running ${label} · drop another bundle any time to swap it`;
+  $('#run').disabled = state.running;
+  $('#compare').disabled = state.running;
+  return mod;
+}
+
+async function tryAutoLoad() {
+  try {
+    await loadEngine('./route-engine.web.mjs', 'bundled engine');
+  } catch (err) {
+    setStatus('', 'waiting for an engine build');
+    $('#drop-meta').innerHTML = 'drop a bundle build with <code>npm run engine:web</code> (ESM, exports <code>think</code>)';
+  }
+}
+
+async function loadFile(file) {
+  if (!file) return;
+  try {
+    const url = URL.createObjectURL(file);
+    await loadEngine(url, file.name);
+    toast(`loaded ${file.name}`);
+    if (state.result) run();
+  } catch (err) {
+    setStatus('bad', 'engine failed to load');
+    toast(String(err.message || err), 5000);
+  }
+}
+
+/* --------------------------------------------------------------- controls */
+function buildSegments() {
+  const goalSeg = $('#goal-seg');
+  goalSeg.innerHTML = '';
+  for (const goal of GOALS) {
+    const button = el('button', null, esc(goal.label));
+    button.dataset.goal = goal.id;
+    button.title = goal.blurb;
+    button.addEventListener('click', () => { state.goal = goal.id; syncSegments(); });
+    goalSeg.appendChild(button);
+  }
+  for (const button of document.querySelectorAll('#effort-seg button')) {
+    button.addEventListener('click', () => { state.effort = button.dataset.effort; syncSegments(); });
+  }
+  const from = $('#from-ante');
+  const to = $('#to-ante');
+  for (let ante = 1; ante <= 8; ante++) from.appendChild(new Option(ante === 1 ? 'ante 1 (whole run)' : `ante ${ante}`, String(ante)));
+  for (let ante = 2; ante <= 12; ante++) to.appendChild(new Option(`ante ${ante}`, String(ante)));
+  from.value = '1';
+  to.value = '8';
+  from.addEventListener('change', () => {
+    const toSelect = $('#to-ante');
+    if (Number(toSelect.value) <= Number(from.value)) toSelect.value = String(clamp(Number(from.value) + 1, 2, 12));
+  });
+}
+
+function syncSegments() {
+  for (const button of document.querySelectorAll('#goal-seg button')) button.setAttribute('aria-pressed', String(button.dataset.goal === state.goal));
+  for (const button of document.querySelectorAll('#effort-seg button')) button.setAttribute('aria-pressed', String(button.dataset.effort === state.effort));
+}
+
+function readConfig() {
+  const effort = EFFORT[state.effort] || EFFORT.balanced;
+  const maxAnte = clamp(Number($('#to-ante').value) || 8, 2, 12);
+  const startAnte = clamp(Number($('#from-ante').value) || 1, 1, maxAnte);
+  return {
+    seed: ($('#seed').value || 'BLUEPRINT').trim().toUpperCase() || 'BLUEPRINT',
+    deck: $('#deck').value,
+    stake: $('#stake').value,
+    maxAnte,
+    startAnte,
+    breadth: effort.breadth,
+    rollouts: effort.rollouts,
+    timeBudgetMs: effort.budget,
+    goal: state.goal,
+    selectiveRoots: effort.selective,
+  };
+}
+
+/* --------------------------------------------------------------- execution */
+function workerThink(config) {
+  return new Promise((resolve, reject) => {
+    const source = `let mod = null;
+self.onmessage = async (event) => {
+  const { config, url } = event.data;
+  try {
+    if (!mod) mod = await import(url);
+    const result = mod.think(config, { onProgress: (progress) => self.postMessage({ type: 'progress', progress }) });
+    self.postMessage({ type: 'result', result });
+  } catch (error) {
+    self.postMessage({ type: 'error', error: (error && error.message) || String(error) });
+  }
+};`;
+    let worker;
+    try {
+      const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      worker = new Worker(blobUrl, { type: 'module' });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const fail = (error) => { try { worker.terminate(); } catch (e) {} reject(error); };
+    worker.onerror = (event) => fail(new Error(event.message || 'worker failed'));
+    worker.onmessage = (event) => {
+      const data = event.data || {};
+      if (data.type === 'progress') { state.progress = data.progress; renderProgress(); return; }
+      if (data.type === 'error') { fail(new Error(data.error)); return; }
+      if (data.type === 'result') {
+        try { worker.terminate(); } catch (e) {}
+        resolve(data.result);
+      }
+    };
+    worker.postMessage({ config, url: state.moduleUrl });
+  });
+}
+
+async function think(config) {
+  state.progress = null;
+  try {
+    return await workerThink(config);
+  } catch (error) {
+    // No worker (old browser, CSP, file://) - fall back to the main thread.
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+    return state.engine.think(config, { onProgress: (progress) => { state.progress = progress; renderProgress(); } });
+  }
+}
+
+async function run() {
+  if (!state.engine) { toast('load an engine build first'); return; }
+  if (state.running) return;
+  state.running = true;
+  state.comparison = null;
+  state.startedAt = performance.now();
+  $('#run').disabled = true;
+  $('#compare').disabled = true;
+  renderThinking();
+  try {
+    const config = readConfig();
+    const result = await think(config);
+    state.result = result;
+    render();
+  } catch (error) {
+    toast(String(error.message || error), 6000);
+    render();
+  } finally {
+    state.running = false;
+    state.progress = null;
+    $('#run').disabled = false;
+    $('#compare').disabled = false;
+  }
+}
+
+async function compareGoals() {
+  if (!state.engine || state.running) return;
+  state.running = true;
+  $('#run').disabled = true;
+  $('#compare').disabled = true;
+  const base = readConfig();
+  const rows = [];
+  for (const goal of GOALS) {
+    renderThinking(`comparing goals · ${goal.label}`);
+    try {
+      const result = await think({ ...base, goal: goal.id, timeBudgetMs: Math.min(base.timeBudgetMs, 3000) });
+      rows.push(result);
+    } catch (error) {
+      toast(`${goal.label}: ${error.message || error}`);
+    }
+  }
+  state.comparison = rows;
+  state.result = rows[0] || state.result;
+  state.running = false;
+  $('#run').disabled = false;
+  $('#compare').disabled = false;
+  render();
+}
+
+/* ---------------------------------------------------------------- render */
+function renderThinking(label) {
+  const host = $('#results');
+  host.innerHTML = '';
+  const card = el('section', 'card');
+  card.innerHTML = `<div class="thinking"><span class="spinner"></span><span id="think-text">${esc(label || 'searching the route tree…')}</span></div>
+    <div class="bar" style="margin-top:12px"><span id="think-bar" style="width:6%"></span></div>
+    <p class="sub" id="think-detail" style="margin:8px 0 0">depth 0 · 0 nodes · 0 playouts</p>`;
+  host.appendChild(card);
+}
+
+function renderProgress() {
+  const progress = state.progress;
+  if (!progress || state.running === false) return;
+  const detail = $('#think-detail');
+  if (!detail) return;
+  const elapsed = performance.now() - state.startedAt;
+  detail.textContent = `${progress.phase} · depth ${progress.depth} · ${progress.nodes.toLocaleString()} nodes · ${progress.rollouts.toLocaleString()} playouts · ${Math.round(elapsed)}ms${progress.selective ? ` · ${progress.selective}` : ''}`;
+  const bar = $('#think-bar');
+  if (bar) bar.style.width = `${clamp((progress.depth / 24) * 100, 6, 96)}%`;
+}
+
+function scoreChip(result) {
+  if (result.outcome === 'cleared') return `<span class="chip good">cleared</span>`;
+  if (result.outcome === 'died') return `<span class="chip bad">died ante ${result.reachedAnte}</span>`;
+  return `<span class="chip warn">unfinished</span>`;
+}
+
+function anteLadder(result) {
+  const rungs = [];
+  for (let ante = 1; ante <= result.config.maxAnte; ante++) {
+    const classes = ['rung'];
+    if (ante < result.highestAnte) classes.push('done');
+    if (ante === result.highestAnte) classes.push(result.outcome === 'cleared' ? 'done' : 'last');
+    if (ante === result.startAnte && result.startAnte > 1) classes.push('start');
+    rungs.push(`<span class="${classes.join(' ')}">A${ante}</span>`);
+  }
+  return `<div class="ladder">${rungs.join('')}</div>`;
+}
+
+function heroSection(result) {
+  const metrics = result.goalMetrics;
+  const labels = state.engine.GOAL_LABELS || {};
+  const goalLabel = labels[metrics.goal] || { label: metrics.goal, blurb: '' };
+  const evalPawns = result.evalPawns;
+  const barWidth = clamp(((evalPawns + 8) / 16) * 100, 0, 100);
+  const progress = (() => {
+    switch (metrics.goal) {
+      case 'naneinf': return { value: metrics.naneinfProgress * 100, note: `${metrics.ordersToNaneinf.toFixed(1)} orders of magnitude short of naneinf`, cls: 'warn' };
+      case 'score': return { value: clamp((metrics.log10Peak / 12) * 100, 0, 100), note: 'log scale · 10^12 is a monster score', cls: '' };
+      case 'size': return { value: clamp((metrics.deckSize / 200) * 100, 0, 100), note: 'target 200 cards', cls: '' };
+      default: return { value: clamp((metrics.antesCleared / Math.max(1, result.config.maxAnte)) * 100, 0, 100), note: `${metrics.antesCleared}/${result.config.maxAnte} antes cleared`, cls: 'good' };
+    }
+  })();
+
+  return `
+    <section class="card hero">
+      <div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${scoreChip(result)}
+          <span class="chip plan">${esc(result.strategy && result.strategy.archetype ? result.strategy.label : 'flexible')}</span>
+          <span class="chip">goal · ${esc(goalLabel.label)}</span>
+          ${result.startAnte > 1 ? `<span class="chip">branched from ante ${result.startAnte}</span>` : ''}
+        </div>
+        <div class="verdict">${esc(result.verdict)}</div>
+        <div class="sub mono">seed ${esc(result.seed)} · ${esc(result.config.deck)} · ${esc(result.config.stake)} · ${esc(goalLabel.blurb || '')}</div>
+        <div style="margin-top:14px">
+          <div class="bar" title="positional evaluation"><span style="width:${barWidth.toFixed(1)}%"></span></div>
+          <div class="sub mono" style="margin-top:6px">eval ${fmtPawns(evalPawns)} · objective ${fmtPawns(result.scorePawns)} · win ${(result.winRate * 100).toFixed(0)}%</div>
+        </div>
+      </div>
+      <div>
+        <div class="sub">Highest ante reached</div>
+        <div class="big">Ante ${result.highestAnte}<span class="sub"> / ${result.config.maxAnte}</span></div>
+        <div class="sub">plan ended at ante ${result.reachedAnte} · ${result.pv.length} decisions</div>
+        ${anteLadder(result)}
+        <div style="margin-top:14px">
+          <div class="bar ${progress.cls}"><span style="width:${progress.value.toFixed(1)}%"></span></div>
+          <div class="sub" style="margin-top:6px">${esc(metrics.headline)} · ${esc(progress.note)}</div>
+        </div>
+      </div>
+    </section>`;
+}
+
+function statsSection(result) {
+  const stats = result.stats;
+  const items = [
+    ['Depth', `${stats.plies} plies`],
+    ['Sel-depth', `${stats.selectiveDepth} plies`],
+    ['Nodes', stats.nodes.toLocaleString()],
+    ['Playouts', stats.rollouts.toLocaleString()],
+    ['TT hits', stats.ttHits.toLocaleString()],
+    ['Plan nodes', stats.planNodes.toLocaleString()],
+    ['Speed', `${stats.nodesPerSecond.toLocaleString()} n/s`],
+    ['Time', `${stats.elapsedMs} ms`],
+  ];
+  return `<section class="card"><h3 class="section">Search<span class="line"></span></h3><div class="strip">
+    ${items.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}
+  </div></section>`;
+}
+
+function strategySection(result) {
+  const plan = result.strategy;
+  const progress = plan.target > 0 ? clamp((plan.cards / plan.target) * 100, 0, 100) : 0;
+  const metrics = [
+    ['Anchor', plan.anchor || '—'],
+    ['Cards', plan.target > 0 ? `${plan.cards} / ${plan.target}` : '—'],
+    ['Composition', `x${Number(plan.multiplier).toFixed(2)}`],
+    ['Ceiling', `x${Number(plan.potentialMultiplier).toFixed(2)}`],
+  ];
+  return `<section class="card">
+    <h3 class="section">Strategy · the plan it is running<span class="line"></span>
+      ${plan.pursuit ? `<span class="chip ${plan.pursuit.adopted ? 'good' : 'plan'}">${plan.pursuit.adopted ? 'plan line adopted' : 'plan line explored'}</span>` : ''}
+    </h3>
+    <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <div>
+        <div class="big" style="font-size:22px">${esc(plan.label)}</div>
+        <div class="sub">${esc(plan.blurb)}</div>
+      </div>
+      <div class="sub mono" style="max-width:460px">${esc(plan.trigger)}</div>
+    </div>
+    ${plan.target > 0 ? `<div style="margin-top:12px"><div class="bar"><span style="width:${progress.toFixed(1)}%"></span></div>
+      <div class="sub" style="margin-top:6px">${plan.base} at the start → ${plan.cards} now · target ${plan.target}</div></div>` : ''}
+    <div class="strip" style="margin-top:12px">
+      ${metrics.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('')}
+    </div>
+    ${plan.steps.length ? `<div style="margin-top:14px">
+      ${plan.steps.map((step) => `<div class="plan-step"><div class="ante">A${step.ante}</div><div>
+        <div><b>${esc(step.label)}</b></div><div class="sub">${esc(step.note)}</div></div></div>`).join('')}
+    </div>` : ''}
+    ${plan.next.length ? `<div style="margin-top:12px"><div class="sub" style="font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:10px;color:var(--dim-2)">Next</div>
+      ${plan.next.map((item) => `<div class="sub">· ${esc(item)}</div>`).join('')}</div>` : ''}
+    ${plan.pursuit ? `<div class="sub mono" style="margin-top:10px">plan pursuit · ${plan.pursuit.plies} plies · ${plan.pursuit.nodes.toLocaleString()} nodes · ${fmtPawns(plan.pursuit.score)}</div>` : ''}
+  </section>`;
+}
+
+function routeSection(result) {
+  const rows = result.pv.map((step) => {
+    const delta = step.evalAfter - step.evalBefore;
+    const alternatives = (step.alternatives || []).slice(0, 5).map((alt) =>
+      `<div class="muted mono">${alt.best ? '★' : '·'} ${esc(alt.label)} — ${fmtPawns(alt.score)}${alt.best ? '' : ` (${fmtPawns(alt.delta)})`}</div>`
+    ).join('');
+    return `<tr>
+      <td class="num">A${step.ante}</td>
+      <td><b>${esc(step.label)}</b><div class="muted">${esc(step.detail)}</div>
+        <details><summary>${(step.alternatives || []).length} alternatives</summary>${alternatives}</details></td>
+      <td class="num ${cls(step.evalAfter)}">${fmtPawns(step.evalAfter)}</td>
+      <td class="num ${cls(delta)}">${fmtPawns(delta)}</td>
+      <td class="muted" style="max-width:280px">${esc(step.note)}</td>
+    </tr>`;
+  }).join('');
+  return `<section class="card"><h3 class="section">Route · decision by decision<span class="line"></span></h3>
+    <table><thead><tr><th>Ante</th><th>Move</th><th class="num">Eval</th><th class="num">Δ</th><th>Why</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="empty">no decisions in this line</td></tr>'}</tbody></table></section>`;
+}
+
+function candidatesSection(result) {
+  const rows = result.rootMoves.map((move, index) => `<tr>
+    <td class="num">${index + 1}</td>
+    <td><b>${esc(move.label)}</b><div class="muted">${esc(move.detail)}</div></td>
+    <td class="num">${fmtPawns(move.score)}</td>
+    <td class="num ${cls(move.delta)}">${move.best ? 'best' : fmtPawns(move.delta)}</td>
+    <td class="num">${(move.winRate * 100).toFixed(0)}%</td>
+  </tr>`).join('');
+  return `<section class="card"><h3 class="section">Root candidates<span class="line"></span>${result.startAnte > 1 ? `<span class="chip">from ante ${result.startAnte}</span>` : ''}</h3>
+    <table><thead><tr><th>#</th><th>Move</th><th class="num">Score</th><th class="num">Δ</th><th class="num">Win</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="empty">none</td></tr>'}</tbody></table></section>`;
+}
+
+function sideSections(result) {
+  const paths = result.promisingPaths.length ? `
+    <section class="card"><h3 class="section">Selective deepening<span class="line"></span></h3>
+    <p class="sub" style="margin:0 0 10px">Openings closest to the leader were re-searched with a wider beam.</p>
+    ${result.promisingPaths.map((path) => `<div class="plan-step"><div class="ante">${path.adopted ? '*' : '·'}</div><div>
+      <div><b>${esc(path.label)}</b> <span class="muted mono">${fmtPawns(path.score)}</span> ${path.adopted ? '<span class="chip good">adopted</span>' : ''}</div>
+      <div class="muted">${esc(path.line.join(' → '))}</div>
+      <div class="muted mono">${path.plies} plies · ${path.nodes.toLocaleString()} nodes · ${path.visits.toLocaleString()} playouts</div>
+    </div></div>`).join('')}</section>` : '';
+
+  const anteRows = result.anteSummaries.map((ante) => `<tr>
+    <td class="num">A${ante.ante}</td>
+    <td class="num">${ante.strength.toFixed(1)} / ${ante.requirement.toFixed(1)}</td>
+    <td class="num">${fmt(ante.blindScore)}</td>
+    <td class="num">${ante.deckSize}</td>
+    <td class="muted">${esc(ante.jokers.join(', ') || '—')}</td>
+  </tr>`).join('');
+
+  const playouts = result.randomLines.map((line) => `<div class="plan-step"><div class="ante">${fmtPawns(line.score)}</div>
+    <div class="muted">${esc(line.path.join(' → ') || '—')}</div></div>`).join('');
+
+  return `<div class="grid-2">
+    ${paths || '<div></div>'}
+    <section class="card"><h3 class="section">Ante by ante<span class="line"></span></h3>
+      <table><thead><tr><th>Ante</th><th class="num">Strength</th><th class="num">Blind score</th><th class="num">Deck</th><th>Jokers</th></tr></thead>
+      <tbody>${anteRows || '<tr><td colspan="5" class="empty">none</td></tr>'}</tbody></table>
+    </section>
+    <section class="card"><h3 class="section">Random playouts<span class="line"></span></h3>${playouts || '<p class="empty">none</p>'}</section>
+    <section class="card"><h3 class="section">Engine log<span class="line"></span></h3>
+      <details open><summary>${result.logs.length} entries</summary><pre class="logs">${esc(result.logs.join('\n'))}</pre></details>
+    </section>
+  </div>`;
+}
+
+function comparisonSection(rows) {
+  if (!rows || !rows.length) return '';
+  const body = rows.map((result) => {
+    const metrics = result.goalMetrics;
+    const labels = state.engine.GOAL_LABELS || {};
+    return `<tr>
+      <td><b>${esc((labels[metrics.goal] || {}).label || metrics.goal)}</b></td>
+      <td class="num">${fmtPawns(result.scorePawns)}</td>
+      <td class="num">${fmt(metrics.peakScore)}</td>
+      <td class="num">${metrics.deckSize}</td>
+      <td class="num">${result.highestAnte}</td>
+      <td>${esc(result.strategy.label)}${result.strategy.anchor ? ` · ${esc(result.strategy.anchor)}` : ''}</td>
+      <td class="num">${result.outcome}</td>
+    </tr>`;
+  }).join('');
+  return `<section class="card"><h3 class="section">Goal comparison<span class="line"></span></h3>
+    <table><thead><tr><th>Goal</th><th class="num">Objective</th><th class="num">Peak score</th><th class="num">Deck</th><th class="num">Highest ante</th><th>Plan</th><th class="num">Outcome</th></tr></thead>
+    <tbody>${body}</tbody></table></section>`;
+}
+
+function render() {
+  const host = $('#results');
+  host.innerHTML = '';
+  if (state.comparison && state.comparison.length) {
+    const node = el('section');
+    node.style.display = 'contents';
+    node.innerHTML = comparisonSection(state.comparison);
+    host.appendChild(node);
+  }
+  const result = state.result;
+  if (!result) {
+    host.appendChild(el('p', 'empty', 'Load the engine, pick a seed and run the search.'));
+    return;
+  }
+  const parts = [heroSection(result), statsSection(result), strategySection(result), routeSection(result), candidatesSection(result), sideSections(result)];
+  for (const html of parts) {
+    const node = el('section');
+    node.style.display = 'contents';
+    node.innerHTML = html;
+    host.appendChild(node);
+  }
+}
+
+/* ------------------------------------------------------------------- boot */
+buildSegments();
+syncSegments();
+$('#run').disabled = true;
+$('#compare').disabled = true;
+$('#run').addEventListener('click', run);
+$('#compare').addEventListener('click', compareGoals);
+$('#random-seed').addEventListener('click', () => {
+  const alphabet = '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let seed = '';
+  for (let i = 0; i < 8; i++) seed += alphabet[Math.floor(Math.random() * alphabet.length)];
+  $('#seed').value = seed;
+});
+$('#pick').addEventListener('click', () => $('#file').click());
+$('#file').addEventListener('change', (event) => loadFile(event.target.files && event.target.files[0]));
+$('#download-json').addEventListener('click', () => {
+  if (!state.result) { toast('run a search first'); return; }
+  const blob = new Blob([JSON.stringify(state.result, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `route-${state.result.seed}-${state.result.goal}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+const drop = $('#drop');
+for (const type of ['dragenter', 'dragover']) {
+  drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.add('over'); });
+}
+for (const type of ['dragleave', 'drop']) {
+  drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.remove('over'); });
+}
+drop.addEventListener('drop', (event) => {
+  const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+  loadFile(file);
+});
+document.addEventListener('dragover', (event) => event.preventDefault());
+document.addEventListener('drop', (event) => {
+  event.preventDefault();
+  const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+  if (file) loadFile(file);
+});
+
+tryAutoLoad();
+</script>
+</body>
+</html>

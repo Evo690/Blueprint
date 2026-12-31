@@ -7,6 +7,10 @@ import {tanstackConfig} from "@tanstack/eslint-config";
 import {defineConfig} from "eslint/config";
 
 export default defineConfig([
+    // generated bundles - built by npm run engine:web / engine:build
+    {
+        ignores: ["public/engine/*.mjs", "engine/dist/**"]
+    },
     {
         files: ["**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
         plugins: {js},
